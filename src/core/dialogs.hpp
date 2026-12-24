@@ -1,10 +1,12 @@
 #pragma once
 // Start folders for Meshmixer's file windows, and picking a stencil right after importing it.
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <mutex>
 #include <utility>
 
+#include "names.hpp"
 #include "patch.hpp"
 #include "qt.hpp"
 
@@ -38,6 +40,10 @@ private:
 };
 inline Folders* g_folders = nullptr;
 inline bool g_stencilImported = false;
+inline int g_stencilsBefore = 0;
+inline std::filesystem::path g_stencilFile;
+inline constexpr ULONGLONG kStencilWaitMs = 10000;
+inline int StencilCount();
 
 using FileDialog = void* (*)(void* result, qt::Object* parent, const void* caption, const void* folder, const void* filter, void* selected, int options);
 inline FileDialog g_openFile = nullptr, g_openFiles = nullptr, g_saveFile = nullptr;
@@ -55,32 +61,40 @@ inline std::wstring Join(const std::filesystem::path& folder, const void* given)
 }
 inline bool Usable(const std::filesystem::path& folder) { std::error_code ec; return !folder.empty() && std::filesystem::is_directory(folder, ec); }
 
-inline void* OpenFile(void* result, qt::Object* parent, const void* caption, const void* folder, const void* filter, void* selected, int options) {
+inline void* OpenFile(void* result, qt::Object* parent, const void* caption, const void* folder, const void* stockFilter, void* selected, int options) {
+    const ShownFilter shown(stockFilter, selected);
+    const void* filter = shown.get();
     const bool image = IsImageFilter(filter);
+    if (image) g_stencilsBefore = StencilCount();
     const auto start = image ? g_folders->stencil() : g_folders->mesh();
     if (Usable(start)) { const qt::String s(start.generic_wstring()); g_openFile(result, parent, caption, s.get(), filter, selected, options); }
     else g_openFile(result, parent, caption, folder, filter, selected, options);
     const std::filesystem::path chosen = qt::String::Copy(result);
     if (!chosen.empty()) {
-        if (image) { g_folders->SawStencil(chosen); g_stencilImported = true; }
+        if (image) { g_stencilFile = chosen; g_stencilImported = true; }
         else g_folders->SawMesh(chosen);
     }
     return result;
 }
-inline void* OpenFiles(void* result, qt::Object* parent, const void* caption, const void* folder, const void* filter, void* selected, int options) {
+inline void* OpenFiles(void* result, qt::Object* parent, const void* caption, const void* folder, const void* stockFilter, void* selected, int options) {
+    const ShownFilter shown(stockFilter, selected);
+    const void* filter = shown.get();
     const bool image = IsImageFilter(filter);
+    if (image) g_stencilsBefore = StencilCount();
     const auto start = image ? g_folders->stencil() : g_folders->mesh();
     if (Usable(start)) { const qt::String s(start.generic_wstring()); g_openFiles(result, parent, caption, s.get(), filter, selected, options); }
     else g_openFiles(result, parent, caption, folder, filter, selected, options);
     const auto* list = *static_cast<qt::ListData* const*>(result);  // QStringList: each item holds one QString pointer
     if (list->end > list->begin) {
         const std::filesystem::path chosen = qt::String::Copy(&list->items[list->begin]);
-        if (image) { g_folders->SawStencil(chosen); g_stencilImported = true; }
+        if (image) { g_stencilFile = chosen; g_stencilImported = true; }
         else g_folders->SawMesh(chosen);
     }
     return result;
 }
-inline void* SaveFile(void* result, qt::Object* parent, const void* caption, const void* folder, const void* filter, void* selected, int options) {
+inline void* SaveFile(void* result, qt::Object* parent, const void* caption, const void* folder, const void* stockFilter, void* selected, int options) {
+    const ShownFilter shown(stockFilter, selected);
+    const void* filter = shown.get();
     if (Usable(g_folders->mesh())) {
         const qt::String s(Join(g_folders->mesh(), folder));
         return g_saveFile(result, parent, caption, s.get(), filter, selected, options);
@@ -88,25 +102,6 @@ inline void* SaveFile(void* result, qt::Object* parent, const void* caption, con
     return g_saveFile(result, parent, caption, folder, filter, selected, options);
 }
 
-inline bool PatchImport(uint8_t* base, const char* dll, const char* name, void* to, void** old) {
-    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
-    const auto* d = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(base + nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress);
-    for (; d->Name; ++d) {
-        if (_stricmp(reinterpret_cast<const char*>(base + d->Name), dll)) continue;
-        const auto* names = reinterpret_cast<const IMAGE_THUNK_DATA*>(base + d->OriginalFirstThunk);
-        auto* slots = reinterpret_cast<IMAGE_THUNK_DATA*>(base + d->FirstThunk);
-        for (; names->u1.AddressOfData; ++names, ++slots) {
-            if (IMAGE_SNAP_BY_ORDINAL(names->u1.Ordinal) || std::strcmp(reinterpret_cast<const IMAGE_IMPORT_BY_NAME*>(base + names->u1.AddressOfData)->Name, name)) continue;
-            DWORD protect = 0;
-            if (!VirtualProtect(&slots->u1.Function, sizeof(void*), PAGE_READWRITE, &protect)) return false;
-            *old = reinterpret_cast<void*>(slots->u1.Function);
-            slots->u1.Function = reinterpret_cast<ULONGLONG>(to);
-            VirtualProtect(&slots->u1.Function, sizeof(void*), protect, &protect);
-            return true;
-        }
-    }
-    return false;
-}
 inline bool HookFileDialogs(uint8_t* base) {
     constexpr const char* kWidgets = "Qt5Widgets.dll";
     return PatchImport(base, kWidgets, "?getOpenFileName@QFileDialog@@SA?AVQString@@PEAVQWidget@@AEBV2@11PEAV2@V?$QFlags@W4Option@QFileDialog@@@@@Z", reinterpret_cast<void*>(&OpenFile), reinterpret_cast<void**>(&g_openFile)) &&
@@ -114,10 +109,26 @@ inline bool HookFileDialogs(uint8_t* base) {
            PatchImport(base, kWidgets, "?getSaveFileName@QFileDialog@@SA?AVQString@@PEAVQWidget@@AEBV2@11PEAV2@V?$QFlags@W4Option@QFileDialog@@@@@Z", reinterpret_cast<void*>(&SaveFile), reinterpret_cast<void**>(&g_saveFile));
 }
 
-// After an import the new stencil is the first one in the list, right after the + button.
-inline bool SelectNewStencil() {
-    if (!g_stencilImported) return false;
+// After an import the new stencil is the first one in the list, right after the + button. A big picture
+// takes a while to get there, so this waits until the list has grown.
+inline int StencilCount() {
+    int most = 0;
+    for (qt::Object* window : qt::TopLevel())
+        for (qt::Object* view : qt::Children(window, qt::g_api->listViewMeta))
+            if (qt::g_api->inherits(view, "QBrushTextureLibraryListView"))
+                if (const qt::Object* model = qt::g_api->viewModel(view)) most = std::max(most, qt::RowCount(model));
+    return most;
+}
+inline const char* SelectNewStencil(ULONGLONG now) {
+    static ULONGLONG since = 0;
+    if (!g_stencilImported) { since = 0; return nullptr; }
+    if (!since) since = now;
+    const bool arrived = StencilCount() > g_stencilsBefore;
+    if (!arrived && now - since < kStencilWaitMs) return nullptr;
     g_stencilImported = false;
+    since = 0;
+    if (!arrived) return "No new stencil came from that picture.";  // or it was for the shaders, which ask the same way
+    g_folders->SawStencil(g_stencilFile);
     bool done = false;
     for (qt::Object* window : qt::TopLevel())
         for (qt::Object* view : qt::Children(window, qt::g_api->listViewMeta)) {
@@ -132,7 +143,7 @@ inline bool SelectNewStencil() {
             *qt::g_api->mouseButtons = buttons;
             done = true;
         }
-    return done;
+    return done ? "Picked the imported stencil." : "Could not find the stencil list.";
 }
 
 }  // namespace core

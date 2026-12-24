@@ -4,6 +4,7 @@
 #include <windows.h>
 #include <iphlpapi.h>
 
+#include <atomic>
 #include <stdexcept>
 #include <string>
 
@@ -12,6 +13,9 @@
 namespace mm {
 
 struct RemoteError : std::runtime_error { using std::runtime_error::runtime_error; };
+
+// Control port of the window being talked to. Set by the worker thread before each job.
+inline std::atomic<uint16_t> g_port = kMeshmixerPort;
 
 class Remote {
 public:
@@ -48,22 +52,25 @@ public:
 private:
     template <class Accept> void Exchange(const Bytes& command, DWORD timeoutMs, Accept accept) {
         Drain();
-        const sockaddr_in to = Loopback(kMeshmixerPort);
+        const sockaddr_in to = Loopback(g_port);
         if (sendto(socket_, reinterpret_cast<const char*>(command.data()), int(command.size()), 0,
                    reinterpret_cast<const sockaddr*>(&to), sizeof to) != int(command.size()))
-            throw RemoteError("Could not send to Meshmixer.");
+            throw RemoteError("Could not reach the Meshmixtended window.");
         const ULONGLONG deadline = GetTickCount64() + (timeoutMs ? timeoutMs : timeoutMs_);
         for (;;) {
             const ULONGLONG now = GetTickCount64();
-            if (now >= deadline) throw RemoteError("Meshmixer did not answer in time.");
+            if (now >= deadline) throw RemoteError("Meshmixtended is still busy with something.");
             const DWORD left = DWORD(deadline - now);
             setsockopt(socket_, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&left), sizeof left);
-            const int got = recv(socket_, reinterpret_cast<char*>(buffer_.data()), int(buffer_.size()), 0);
+            sockaddr_in from{};
+            int fromSize = sizeof from;
+            const int got = recvfrom(socket_, reinterpret_cast<char*>(buffer_.data()), int(buffer_.size()), 0, reinterpret_cast<sockaddr*>(&from), &fromSize);
             if (got == SOCKET_ERROR) {
-                if (WSAGetLastError() == WSAECONNRESET) throw RemoteError("Meshmixer's control port is closed.");
+                if (WSAGetLastError() == WSAECONNRESET) throw RemoteError("The control port is closed.");
                 if (WSAGetLastError() == WSAETIMEDOUT) continue;
-                throw RemoteError("Lost the connection to Meshmixer.");
+                throw RemoteError("Lost the connection to the Meshmixtended window.");
             }
+            if (from.sin_port != to.sin_port) continue;  // a late answer from another window
             if (accept(size_t(got))) return;
         }
     }
@@ -84,15 +91,15 @@ private:
     Bytes buffer_ = Bytes(65536);
 };
 
-// Process that owns Meshmixer's control port, or 0 if the port is closed.
-inline DWORD ControlPortOwner() {
+// Process that has a control port open, or 0 if nobody does.
+inline DWORD PortOwner(uint16_t port) {
     DWORD size = 0;
     std::vector<uint8_t> data;
     while (GetExtendedUdpTable(data.data(), &size, FALSE, AF_INET, UDP_TABLE_OWNER_PID, 0) == ERROR_INSUFFICIENT_BUFFER) data.resize(size);
     if (data.size() < sizeof(DWORD)) return 0;
     const auto* table = reinterpret_cast<const MIB_UDPTABLE_OWNER_PID*>(data.data());
     for (DWORD i = 0; i < table->dwNumEntries; ++i)
-        if (ntohs(uint16_t(table->table[i].dwLocalPort)) == kMeshmixerPort) return table->table[i].dwOwningPid;
+        if (ntohs(uint16_t(table->table[i].dwLocalPort)) == port) return table->table[i].dwOwningPid;
     return 0;
 }
 

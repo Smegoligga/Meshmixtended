@@ -22,7 +22,7 @@ inline bool ClosesWindow(const MSG& msg) {
 // True when the message was for the progress window and has been dealt with.
 inline bool CancelInsteadOfClose(MSG& msg) {
     if (!ClosesWindow(msg)) return false;
-    qt::Object* dialog = qt::g_api->activeModalWidget();
+    qt::Object* dialog = qt::g_api->activeModal();
     if (!dialog || !qt::g_api->inherits(dialog, "QThreadedProgressMonitor")) return false;
     msg.message = WM_NULL;
     msg.wParam = msg.lParam = 0;

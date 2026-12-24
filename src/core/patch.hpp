@@ -74,4 +74,52 @@ inline bool PatchMakeSolidFill(uint8_t* base) {
     return WriteCode(site, {0xF3, 0x44, 0x0F, 0x2C, 0xC0}, Assembler(site).jump({0xE9}, stub).code());
 }
 
+// Starting a tool first accepts the one still open, then asks the next open tool a question. When none
+// is left Meshmixer follows an empty pointer: key 1 after Make Solid, for one. The stub goes on to
+// where Meshmixer goes when there is nothing more to ask.
+inline bool PatchNoToolLeft(uint8_t* base) {
+    struct Site { uint32_t at, none; };
+    constexpr Site kSites[] = {{0x79DA87, 0x79DB51}, {0x7A4BE7, 0x7A4BF0}, {0x7A5154, 0x7A515D}};
+    bool ok = true;
+    for (const Site& s : kSites) {
+        uint8_t* site = base + s.at;
+        uint8_t* stub = AllocateNear(site, 0x1000);
+        if (!stub) return false;
+        Assembler a(stub);
+        a.bytes({0x48, 0x8B, 0x08})                 // mov rcx, [rax]
+            .bytes({0x48, 0x85, 0xC9})              // test rcx, rcx
+            .jump({0x0F, 0x84}, base + s.none)      // jz none
+            .bytes({0x48, 0x8B, 0x01})              // mov rax, [rcx]
+            .jump({0xE9}, site + 6);
+        std::memcpy(stub, a.code().data(), a.code().size());
+        DWORD old = 0;
+        if (!VirtualProtect(stub, 0x1000, PAGE_EXECUTE_READ, &old)) return false;
+        FlushInstructionCache(GetCurrentProcess(), stub, a.code().size());
+        Assembler jump(site);
+        jump.jump({0xE9}, stub).bytes({0x90});
+        ok &= WriteCode(site, {0x48, 0x8B, 0x08, 0x48, 0x8B, 0x01}, jump.code());
+    }
+    return ok;
+}
+
+inline bool PatchImport(uint8_t* base, const char* dll, const char* name, void* to, void** old) {
+    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
+    const auto* d = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(base + nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress);
+    for (; d->Name; ++d) {
+        if (_stricmp(reinterpret_cast<const char*>(base + d->Name), dll)) continue;
+        const auto* names = reinterpret_cast<const IMAGE_THUNK_DATA*>(base + d->OriginalFirstThunk);
+        auto* slots = reinterpret_cast<IMAGE_THUNK_DATA*>(base + d->FirstThunk);
+        for (; names->u1.AddressOfData; ++names, ++slots) {
+            if (IMAGE_SNAP_BY_ORDINAL(names->u1.Ordinal) || std::strcmp(reinterpret_cast<const IMAGE_IMPORT_BY_NAME*>(base + names->u1.AddressOfData)->Name, name)) continue;
+            DWORD protect = 0;
+            if (!VirtualProtect(&slots->u1.Function, sizeof(void*), PAGE_READWRITE, &protect)) return false;
+            *old = reinterpret_cast<void*>(slots->u1.Function);
+            slots->u1.Function = reinterpret_cast<ULONGLONG>(to);
+            VirtualProtect(&slots->u1.Function, sizeof(void*), protect, &protect);
+            return true;
+        }
+    }
+    return false;
+}
+
 }  // namespace core

@@ -20,6 +20,7 @@
 
 #include "default_config.hpp"
 #include "macro.hpp"
+#include "name_hash.hpp"
 #include "tools.hpp"
 
 namespace fs = std::filesystem;
@@ -28,7 +29,7 @@ namespace {
 
 constexpr wchar_t kClass[] = L"MeshmixtendedWindow";
 constexpr wchar_t kTitle[] = L"Meshmixtended";
-constexpr UINT kTrayMessage = WM_APP + 1, kNotifyMessage = WM_APP + 2;
+constexpr UINT kTrayMessage = WM_APP + 1, kNotifyMessage = WM_APP + 2, kNamedAction = WM_APP + 3, kAccuracyLowered = WM_APP + 4;
 constexpr UINT kPollMs = 250;
 constexpr int kMaxMaximiseAttempts = 20, kStablePolls = 4;
 constexpr DWORD kCommandTimeoutMs = 5000, kPollTimeoutMs = 8000, kPollEveryMs = 250, kPollRetryMs = 1000, kGeometryTimeoutMs = 60000, kFileTimeoutMs = 180000;
@@ -52,6 +53,9 @@ Config g_config;
 std::vector<Tracked> g_tracked;
 std::map<HWND, MaximiseState> g_windows;
 std::atomic<bool> g_busy = false;
+DWORD g_lastPid = 0;  // main thread: the window last in front
+std::map<DWORD, uint16_t> g_ports;  // control port of each window we started
+std::mutex g_portsMutex;
 std::atomic<DWORD> g_frontPid = 0;  // Meshmixer whose main window is in front, else 0
 int g_modal = 0;
 std::thread g_worker;
@@ -107,7 +111,7 @@ void AddTrayIcon() {
     auto n = TrayData();
     n.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     n.uCallbackMessage = kTrayMessage;
-    n.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+    n.hIcon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1));
     wcscpy_s(n.szTip, kTitle);
     Shell_NotifyIconW(NIM_ADD, &n);
 }
@@ -234,10 +238,6 @@ fs::path MeshmixerIni() { return KnownFolder(FOLDERID_RoamingAppData) / L"Autode
 // Meshmixer 3.5.474 opens its control port only if this key exists when it starts (read at RVA 0x45782c).
 constexpr wchar_t kPortKey[] = L"EnableRemoteStoredCommandServer";
 void ApplyMeshmixerIni() {
-    if (AnyMeshmixerRunning()) {
-        if (!mm::ControlPortOwner()) Notify("Meshmixer was already open without the mod. Close every Meshmixer, then start it with Meshmixtended.");
-        return;
-    }
     const fs::path ini = MeshmixerIni();
     std::error_code ec;
     fs::create_directories(ini.parent_path(), ec);
@@ -291,6 +291,53 @@ bool LoadCore(HANDLE process, DWORD pid) {
     FreeLibrary(local);
     return offset && run(reinterpret_cast<LPTHREAD_START_ROUTINE>(base + offset), nullptr, 0);
 }
+// Every window gets a control port of its own, so several can be open, next to a regular Meshmixer too.
+// 3.5.474 has the number in its code (mov r8d, 45007 at RVA 0x450dd7) and uses it once, while starting.
+uint16_t FreePort() {
+    std::lock_guard lock(g_portsMutex);
+    for (uint16_t port = 45100; port < 45200; ++port)  // a window still starting has its port, but hasn't opened it yet
+        if (!mm::PortOwner(port) && std::none_of(g_ports.begin(), g_ports.end(), [&](const auto& p) { return p.second == port; })) return port;
+    return mm::kMeshmixerPort;
+}
+uint16_t GivePort(HANDLE process, bool& known) {
+    constexpr uintptr_t kPortCode = 0x450DD7;
+    constexpr uint8_t kStock[] = {0x41, 0xB8, 0xCF, 0xAF, 0x00, 0x00};
+    using Query = LONG(NTAPI*)(HANDLE, int, void*, ULONG, ULONG*);
+    const auto query = reinterpret_cast<Query>(reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationProcess")));
+    struct { void* reserved; uint8_t* peb; void* rest[4]; } basic{};
+    uint8_t* base = nullptr;
+    uint8_t code[sizeof kStock]{};
+    if (!query || query(process, 0, &basic, sizeof basic, nullptr) < 0 ||
+        !ReadProcessMemory(process, basic.peb + 0x10, &base, sizeof base, nullptr) ||  // PEB.ImageBaseAddress
+        !ReadProcessMemory(process, base + kPortCode, code, sizeof code, nullptr) || memcmp(code, kStock, sizeof code)) return mm::kMeshmixerPort;
+    known = true;
+    const uint16_t port = FreePort();
+    DWORD protect = 0;
+    if (!VirtualProtectEx(process, base + kPortCode, sizeof code, PAGE_EXECUTE_READWRITE, &protect)) return mm::kMeshmixerPort;
+    const bool written = WriteProcessMemory(process, base + kPortCode + 2, &port, sizeof port, nullptr);
+    VirtualProtectEx(process, base + kPortCode, sizeof code, protect, &protect);
+    FlushInstructionCache(process, base + kPortCode, sizeof code);
+    return written ? port : mm::kMeshmixerPort;
+}
+// Puts Meshmixtended in the "Open with" list of scan files, so Windows can be told to always use it.
+void OfferForScans() {
+    wchar_t self[MAX_PATH];
+    GetModuleFileNameW(nullptr, self, MAX_PATH);
+    const std::wstring classes = L"Software\\Classes\\", id = L"Meshmixtended.Scan", quoted = L"\"" + std::wstring(self) + L"\"";
+    bool changed = false;
+    const auto set = [&](const std::wstring& key, const wchar_t* name, const std::wstring& text) {
+        wchar_t now[1024] = L"";
+        DWORD size = sizeof now;
+        if (RegGetValueW(HKEY_CURRENT_USER, key.c_str(), name, RRF_RT_REG_SZ, nullptr, now, &size) == ERROR_SUCCESS && text == now) return;
+        changed |= RegSetKeyValueW(HKEY_CURRENT_USER, key.c_str(), name, REG_SZ, text.c_str(), DWORD((text.size() + 1) * sizeof(wchar_t))) == ERROR_SUCCESS;
+    };
+    set(classes + id, nullptr, L"3D scan");
+    set(classes + id + L"\\DefaultIcon", nullptr, quoted + L",0");
+    set(classes + id + L"\\shell\\open", L"FriendlyAppName", L"Meshmixtended");
+    set(classes + id + L"\\shell\\open\\command", nullptr, quoted + L" \"%1\"");
+    for (const wchar_t* type : {L".stl", L".obj", L".ply", L".mix"}) set(classes + type + L"\\OpenWithProgids", id.c_str(), L"");
+    if (changed) SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
+}
 bool Launch(const std::vector<std::wstring>& files) {
     const std::wstring exe = FindMeshmixer();
     if (exe.empty()) return false;
@@ -301,7 +348,7 @@ bool Launch(const std::vector<std::wstring>& files) {
     STARTUPINFOW startup{};
     startup.cb = sizeof startup;
     PROCESS_INFORMATION process{};
-    if (!CreateProcessW(exe.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr, fs::path(exe).parent_path().c_str(), &startup, &process)) {
+    if (!CreateProcessW(exe.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_SUSPENDED, nullptr, fs::path(exe).parent_path().c_str(), &startup, &process)) {
         const DWORD error = GetLastError();
         Log("CreateProcess failed: " + std::to_string(error));
         const Modal modal;
@@ -310,10 +357,15 @@ bool Launch(const std::vector<std::wstring>& files) {
             : (L"Could not start Meshmixer (Windows error " + std::to_wstring(error) + L").").c_str(), kTitle, MB_ICONERROR);
         return false;
     }
+    bool known = false;
+    const uint16_t port = GivePort(process.hProcess, known);
+    { std::lock_guard lock(g_portsMutex); g_ports[process.dwProcessId] = port; }
+    ResumeThread(process.hThread);
     CloseHandle(process.hThread);
     g_tracked.push_back({process.dwProcessId, process.hProcess});
-    g_coreLoaded = LoadCore(process.hProcess, process.dwProcessId);
-    if (!g_coreLoaded) Notify("The part that runs inside Meshmixer did not load. Hotkeys and remembered settings still work.");
+    g_coreLoaded = known && LoadCore(process.hProcess, process.dwProcessId);
+    if (!known) Notify("This is not Meshmixer 3.5.474, so the fixes, keybinds and folders are off. Hotkeys and remembered settings may still work.");
+    else if (!g_coreLoaded) Notify("The part that runs inside Meshmixer did not load. Hotkeys and remembered settings still work.");
     return true;
 }
 
@@ -342,6 +394,13 @@ public:
             for (const auto* list : {&tool.has, &tool.lacks})
                 for (const auto& name : *list) if (std::find(probe_.begin(), probe_.end(), name) == probe_.end()) probe_.push_back(name);
     }
+    // Which window the next calls are about. Each has its own open tool.
+    void Window(DWORD pid) {
+        if (pid == window_) return;
+        open_[window_] = now_;
+        window_ = pid;
+        now_ = open_[pid];
+    }
     void Load() {
         std::ifstream in(g_rememberedPath);
         for (std::string line; std::getline(in, line);) {
@@ -351,9 +410,10 @@ public:
                 last_[line.substr(0, dot)][line.substr(dot + 1, eq - dot - 1)] = v;
         }
     }
-    // The open tool gets the last values used, over the starting values in the settings.
+    // The open tool gets the last values used, over the starting values in the settings. Until that has
+    // worked nothing on screen is the user's choice, so nothing is stored.
     void Apply(mm::Remote& remote, const Config& config, const mm::ToolInfo& tool) {
-        active_ = &tool;  // first, so a slow or failed write is never repeated over the user's edits
+        now_ = {&tool, State::Fresh};
         std::map<std::string, mm::ToolValue> values;
         if (const auto it = config.toolDefaults.find(tool.name); it != config.toolDefaults.end()) values = it->second;
         if (config.rememberTools)
@@ -361,22 +421,27 @@ public:
                 for (const auto& name : tool.remember) if (const auto v = it->second.find(name); v != it->second.end()) values[name] = {v->second, false};
         std::vector<std::string> names;
         for (const auto& [name, value] : values) names.push_back(name);
-        if (names.empty()) return;
-        const auto now = remote.Get(names);
         bool changed = false;
-        for (size_t i = 0; i < names.size(); ++i)
-            if (now[i]) changed |= Write(remote, names[i], *now[i], values[names[i]]);
-        if (changed && tool.update) remote.Send(mm::ToolButton("update"), mm::CommandType::ToolParameter, kGeometryTimeoutMs);
+        if (!names.empty()) {
+            const auto now = remote.Get(names);  // failing here, it is tried again on the next poll
+            now_.state = State::Failed;          // failing below, some values may be written: leave the rest to the user
+            for (size_t i = 0; i < names.size(); ++i)
+                if (now[i]) changed |= Write(remote, names[i], *now[i], values[names[i]]);
+            if (changed && tool.update) remote.Send(mm::ToolButton("update"), mm::CommandType::ToolParameter, kGeometryTimeoutMs);
+        }
+        now_.state = State::Applied;
         Log("Opened " + tool.name + (changed ? " with your settings." : "."));
     }
     void Poll(const Config& config) {
         mm::Remote remote(kPollTimeoutMs);
-        const mm::ToolInfo* open = Identify(remote.Get(probe_));
-        const mm::ToolInfo* before = active_;
-        if (!open) KeepScanSelected(remote);
-        if (open != before) {
-            active_ = open;
-            if (!open) return;
+        // The tool and its values come from one answer: it may be closed before the next one.
+        const mm::ToolInfo* before = now_.tool;
+        std::vector<std::string> ask = probe_;
+        if (before) ask.insert(ask.end(), before->remember.begin(), before->remember.end());
+        const auto answer = remote.Get(ask);
+        const mm::ToolInfo* open = Identify(answer);
+        if (!open) { now_ = {}; KeepScanSelected(remote); return; }
+        if (open != before || now_.state == State::Fresh) {
             if (config.rememberTools && open->name == "volumeBrush" && (!before || before->name != "surfaceBrush") && Remembered("sculpt", "surface")) {
                 remote.Send(mm::BeginTool("surfaceBrush"), mm::CommandType::BeginTool, kGeometryTimeoutMs);  // Sculpt always opens on Volume
                 open = &Find("surfaceBrush");
@@ -384,16 +449,15 @@ public:
             Apply(remote, config, *open);
             return;
         }
-        if (!open || !config.rememberTools) return;
-        const auto now = remote.Get(open->remember);
+        if (now_.state != State::Applied || !config.rememberTools) return;
         Values values;
-        for (size_t i = 0; i < now.size(); ++i) if (now[i]) values[open->remember[i]] = *now[i];
+        for (size_t i = 0; i < open->remember.size(); ++i) if (const auto& value = answer[probe_.size() + i]) values[open->remember[i]] = *value;
         if (open->name == "volumeBrush" || open->name == "surfaceBrush") Store("sculpt", {{"surface", open->name == "surfaceBrush"}});
         Store(open->name, values);
     }
     void Started(mm::Remote& remote, const Config& config, const std::string& name) {  // begun by one of our actions
         for (const auto& tool : mm::Tools()) if (tool.name == name) { Apply(remote, config, tool); return; }
-        active_ = nullptr;
+        now_ = {};
     }
 
 private:
@@ -426,7 +490,7 @@ private:
         if (wanted.millimetres) {
             const auto reply = remote.Send(mm::ConvertScalar(mm::QueryType::ScalarToScene, std::get<float>(raw)), mm::CommandType::GenericQuery, kGeometryTimeoutMs);
             const float* f = reply.value ? std::get_if<float>(&*reply.value) : nullptr;
-            if (!reply.ok || !f || !std::isfinite(*f)) throw mm::RemoteError("Meshmixer could not convert millimetres.");
+            if (!reply.ok || !f || !std::isfinite(*f)) throw mm::RemoteError("Could not convert millimetres.");
             raw = *f;
         }
         if (raw.index() != now.index() || Same(raw, now)) return false;
@@ -439,8 +503,14 @@ private:
     }
     void Store(const std::string& tool, const Values& now) {
         Values& last = last_[tool];
-        if (last.size() == now.size() && std::equal(last.begin(), last.end(), now.begin(), [](const auto& a, const auto& b) { return a.first == b.first && a.second.index() == b.second.index() && Same(a.second, b.second); })) return;
-        last = now;
+        bool changed = false;
+        for (const auto& [name, value] : now) {
+            const auto it = last.find(name);
+            if (it != last.end() && it->second.index() == value.index() && Same(it->second, value)) continue;
+            last[name] = value;
+            changed = true;
+        }
+        if (!changed) return;
         const fs::path temp = g_rememberedPath.wstring() + L".tmp";
         {
             std::ofstream out(temp, std::ios::trunc);
@@ -455,7 +525,11 @@ private:
 
     std::vector<std::string> probe_;
     std::map<std::string, Values> last_;
-    const mm::ToolInfo* active_ = nullptr;
+    enum class State { Fresh, Failed, Applied };
+    struct Open { const mm::ToolInfo* tool = nullptr; State state = State::Fresh; };
+    Open now_;
+    DWORD window_ = 0;
+    std::map<DWORD, Open> open_;
 };
 ToolMemory g_memory;
 
@@ -470,11 +544,11 @@ public:
 private:
     std::vector<int32_t> Objects() {
         const auto reply = remote_.Send(mm::Scene(mm::SceneType::ListObjects), mm::CommandType::Scene);
-        if (!reply.ok || reply.objects.empty()) throw mm::RemoteError("There is nothing open in Meshmixer.");
+        if (!reply.ok || reply.objects.empty()) throw mm::RemoteError("There is nothing open.");
         return reply.objects;
     }
     void SetParameter(const std::string& name, const mm::ParamValue& value) {
-        if (!remote_.Send(mm::SetParam(name, value), mm::CommandType::ToolParameter).ok) Log("Meshmixer reported a problem setting " + name);
+        if (!remote_.Send(mm::SetParam(name, value), mm::CommandType::ToolParameter).ok) Log("Problem setting " + name);
     }
     fs::path Export() {
         std::error_code ec;
@@ -483,7 +557,7 @@ private:
         if (fs::exists(path, ec)) throw mm::RemoteError("A snapshot was already made this second. Try again.");
         const std::string name = Utf8(path.generic_wstring());
         if (name.size() > mm::kMaxPathBytes) throw mm::RemoteError("The Documents path is too long.");
-        if (!remote_.Send(mm::Scene(mm::SceneType::ExportMix, name), mm::CommandType::Scene, kFileTimeoutMs).ok || !WaitForFile(path)) throw mm::RemoteError("Meshmixer did not write the snapshot. Nothing was closed or changed.");
+        if (!remote_.Send(mm::Scene(mm::SceneType::ExportMix, name), mm::CommandType::Scene, kFileTimeoutMs).ok || !WaitForFile(path)) throw mm::RemoteError("The snapshot was not written. Nothing was closed or changed.");
         std::lock_guard lock(g_logMutex);
         g_lastSnapshot = path.wstring();
         return path;
@@ -519,7 +593,7 @@ private:
                 const fs::path path = Export();
                 const std::string file = Utf8(path.filename().wstring());
                 if (!remote_.Send(mm::Scene(mm::SceneType::OpenMix, Utf8(path.generic_wstring())), mm::CommandType::Scene, kFileTimeoutMs).ok)
-                    throw mm::RemoteError("Meshmixer could not reopen the snapshot. Your scene is saved in " + file);
+                    throw mm::RemoteError("The snapshot could not be reopened. Your scene is saved in " + file);
                 const auto after = remote_.Send(mm::Scene(mm::SceneType::ListObjects), mm::CommandType::Scene, kFileTimeoutMs).objects.size();
                 if (after != before)
                     throw mm::RemoteError("Check your scene: it had " + std::to_string(before) + " objects and now has " + std::to_string(after) + ". Snapshot: " + file);
@@ -533,6 +607,15 @@ private:
     std::string note_;
 };
 
+// Points the worker at one window. False while its port isn't open.
+bool TalkTo(DWORD pid) {
+    uint16_t port = 0;
+    { std::lock_guard lock(g_portsMutex); if (const auto it = g_ports.find(pid); it != g_ports.end()) port = it->second; }
+    if (!port || mm::PortOwner(port) != pid) return false;
+    mm::g_port = port;
+    g_memory.Window(pid);
+    return true;
+}
 void WorkerLoop() {
     g_memory.Load();
     ULONGLONG nextPoll = 0;
@@ -554,7 +637,7 @@ void WorkerLoop() {
         } else if (const DWORD front = g_frontPid; config && front && GetTickCount64() >= nextPoll) {
             // Meshmixer can't answer while it is computing, so a missed poll is normal.
             try {
-                if (mm::ControlPortOwner() == front) g_memory.Poll(*config);
+                if (TalkTo(front)) g_memory.Poll(*config);
             }
             catch (const std::exception& e) {
                 nextPoll = GetTickCount64() + kPollRetryMs;
@@ -574,23 +657,22 @@ void UseConfig(Config config) {
     std::lock_guard lock(g_workMutex);
     g_workerConfig = std::make_shared<const Config>(g_config);
 }
-// Several Meshmixers can be open, but only one of them owns the control port.
-void RequirePortOwner(const std::vector<DWORD>& allowed) {
-    const DWORD owner = mm::ControlPortOwner();
-    if (!owner) throw mm::RemoteError("Meshmixer's control port is closed. Close Meshmixer and start it with Meshmixtended.");
-    if (std::find(allowed.begin(), allowed.end(), owner) == allowed.end())
-        throw mm::RemoteError("Another open Meshmixer has the control port. Close the other one first.");
+void RequireWindow(const std::vector<DWORD>& allowed) {
+    if (std::none_of(allowed.rbegin(), allowed.rend(), TalkTo))
+        throw mm::RemoteError("The window's control port is closed. Close every Meshmixer window and start Meshmixtended again.");
 }
 std::vector<DWORD> TargetPids() {
     if (const DWORD front = g_frontPid) return {front};
     std::vector<DWORD> out;
     for (const Tracked& t : g_tracked) out.push_back(t.pid);
+    // From the tray no window is in front. The search runs from the back: last used first.
+    std::stable_partition(out.begin(), out.end(), [](DWORD pid) { return pid != g_lastPid; });
     return out;
 }
 void RunAction(size_t index) {
     if (index >= g_config.actions.size()) return;
     StartWork([config = g_workerConfig, index, pids = TargetPids()] {
-        RequirePortOwner(pids);
+        RequireWindow(pids);
         const mm::Action& action = config->actions[index];
         Log("Action: " + action.name);
         const std::string note = Runner(*config).Run(action);
@@ -599,7 +681,7 @@ void RunAction(size_t index) {
 }
 void TestConnection() {
     StartWork([pids = TargetPids()] {
-        RequirePortOwner(pids);
+        RequireWindow(pids);
         mm::Remote remote(kCommandTimeoutMs);
         const auto list = remote.Send(mm::Scene(mm::SceneType::ListObjects), mm::CommandType::Scene);
         Notify("Connected. Objects in the scene: " + std::to_string(list.objects.size()));
@@ -615,6 +697,7 @@ void UpdateHotkeys() {
     DWORD pid = 0;
     if (want) GetWindowThreadProcessId(front, &pid);
     g_frontPid = pid;
+    if (pid) g_lastPid = pid;
     if (want == g_hotkeysOn) return;
     g_hotkeysOn = want;
     for (size_t i = 0; i < g_config.actions.size(); ++i) {
@@ -646,19 +729,32 @@ void MaximiseWindows() {
         ++it;
     }
 }
+std::wstring CrashPlace(DWORD pid) {  // written by the part inside Meshmixer, see core/crash.hpp
+    const fs::path own = g_dataDir / (L"crash-" + std::to_wstring(pid) + L".txt"), file = g_dataDir / L"crash.txt";
+    std::error_code ec;
+    if (!fs::exists(own, ec)) return {};
+    fs::rename(own, file, ec);
+    std::ifstream in(file);
+    std::string what, where;
+    if (!std::getline(in, what) || !std::getline(in, where)) return {};
+    while (!where.empty() && where.back() == '\r') where.pop_back();
+    return L"\n\nWhere: " + Wide(where) + L"\nMore in " + file.wstring();
+}
 void CheckProcesses() {
     for (auto it = g_tracked.begin(); it != g_tracked.end();) {
         if (WaitForSingleObject(it->process, 0) != WAIT_OBJECT_0) { ++it; continue; }
         DWORD code = 0;
         GetExitCodeProcess(it->process, &code);
         CloseHandle(it->process);
+        const DWORD pid = it->pid;
+        { std::lock_guard lock(g_portsMutex); g_ports.erase(it->pid); }
         it = g_tracked.erase(it);
         Log("Meshmixer closed with code " + std::to_string(code));
-        if (code >= 0xC0000000) {
+        if (code >= 0xC0000000 || code == 3) {  // 3: Meshmixer gave up by itself
             std::wstring snapshot;
             { std::lock_guard lock(g_logMutex); snapshot = g_lastSnapshot; }
             const Modal modal;
-            MessageBoxW(nullptr, (L"Meshmixer crashed.\n\nLast snapshot this session: " + (snapshot.empty() ? L"none" : snapshot)).c_str(), kTitle, MB_ICONWARNING | MB_SETFOREGROUND);
+            MessageBoxW(nullptr, (L"Meshmixtended crashed.\n\nLast snapshot this session: " + (snapshot.empty() ? L"none" : snapshot) + CrashPlace(pid)).c_str(), kTitle, MB_ICONWARNING | MB_SETFOREGROUND);
         }
         it = g_tracked.begin();  // the message box pumps messages, so the list may have changed
     }
@@ -681,13 +777,13 @@ void ShowMenu() {
         AppendMenuW(menu, MF_STRING, kFirstAction + i, (Wide(a.name) + (a.hotkey.key ? L"\t" + Wide(a.keyText) : L"")).c_str());
     }
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING, kTest, L"Test connection to Meshmixer");
+    AppendMenuW(menu, MF_STRING, kTest, L"Test connection");
     AppendMenuW(menu, MF_STRING, kSettings, L"Open settings");
     AppendMenuW(menu, MF_STRING, kReload, L"Reload settings");
     AppendMenuW(menu, MF_STRING, kSnapshots, L"Open snapshots folder");
     AppendMenuW(menu, MF_STRING, kLog, L"Open log");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING, kQuit, L"Turn the mod off (Meshmixer stays open)");
+    AppendMenuW(menu, MF_STRING, kQuit, L"Turn the extras off (the window stays open)");
     POINT at;
     GetCursorPos(&at);
     SetForegroundWindow(g_window);
@@ -725,6 +821,13 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         case WM_HOTKEY: UpdateHotkeys(); if (g_hotkeysOn && !g_coreLoaded) RunAction(size_t(wParam)); return 0;
         case WM_TIMER: MaximiseWindows(); UpdateHotkeys(); CheckProcesses(); return 0;
         case WM_COMMAND: OnMenu(LOWORD(wParam)); return 0;
+        case kAccuracyLowered:  // from the part inside Meshmixer
+            Balloon("There is not enough free memory for accuracy " + std::to_string(wParam) + ". Used " + std::to_string(lParam) + " instead.");
+            return 0;
+        case kNamedAction:  // from the part inside Meshmixer
+            for (size_t i = 0; i < g_config.actions.size(); ++i) if (mm::NameHash(g_config.actions[i].name) == UINT(wParam)) { RunAction(i); return 0; }
+            Balloon("That action is no longer in the settings.");
+            return 0;
         case kTrayMessage: if (lParam == WM_RBUTTONUP || lParam == WM_LBUTTONUP) ShowMenu(); return 0;
         case kNotifyMessage: Balloon(*std::unique_ptr<std::string>(reinterpret_cast<std::string*>(lParam))); return 0;
         case WM_DESTROY: {
@@ -793,6 +896,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
     g_window = CreateWindowW(kClass, kTitle, 0, 0, 0, 0, 0, nullptr, nullptr, instance, nullptr);
     if (!g_window) return 1;
     AddTrayIcon();
+    OfferForScans();
     UseConfig(LoadConfig());
     // DESTROY (0x8001) and SHOW (0x8002) are adjacent.
     const HWINEVENTHOOK objects = SetWinEventHook(EVENT_OBJECT_DESTROY, EVENT_OBJECT_SHOW, nullptr, OnWinEvent, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);

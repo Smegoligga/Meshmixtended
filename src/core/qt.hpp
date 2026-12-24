@@ -44,7 +44,6 @@ struct Api {
     Import<void(void*)> connectionFree{"??1Connection@QMetaObject@@QEAA@XZ"};
     Import<void*(void*)> topLevelWidgets{"?topLevelWidgets@QApplication@@SA?AV?$QList@PEAVQWidget@@@@XZ"};
     Import<Object*()> focusWidget{"?focusWidget@QApplication@@SAPEAVQWidget@@XZ"};
-    Import<Object*()> activeModalWidget{"?activeModalWidget@QApplication@@SAPEAVQWidget@@XZ"};
     Import<void(Object*)> buttonClick{"?click@QAbstractButton@@QEAAXXZ"};
     Import<Object*()> activeModal{"?activeModalWidget@QApplication@@SAPEAVQWidget@@XZ"};
     Import<void(Object*)> update{"?update@QWidget@@QEAAXXZ"};
@@ -81,12 +80,24 @@ struct Api {
     Import<void*(const Object*, void*)> styleSheet{"?styleSheet@QWidget@@QEBA?AVQString@@XZ"};
     Import<void(Object*, const void*)> setStyleSheet{"?setStyleSheet@QWidget@@QEAAXAEBVQString@@@Z"};
     Import<void*(const Object*, void*)> actionText{"?text@QAction@@QEBA?AVQString@@XZ"};
+    Import<void(Object*, const void*)> setActionText{"?setText@QAction@@QEAAXAEBVQString@@@Z"};
+    Import<void*(const Object*, void*)> windowTitle{"?windowTitle@QWidget@@QEBA?AVQString@@XZ"};
+    Import<void(Object*, const void*)> setWindowTitle{"?setWindowTitle@QWidget@@QEAAXAEBVQString@@@Z"};
+    Import<void*(const Object*, void*)> labelTextOf{"?text@QLabel@@QEBA?AVQString@@XZ"};
+    Import<void*(const Object*, void*)> buttonText{"?text@QAbstractButton@@QEBA?AVQString@@XZ"};
+    Import<void(Object*, const void*)> setButtonText{"?setText@QAbstractButton@@QEAAXAEBVQString@@@Z"};
     Import<bool(const Object*)> actionEnabled{"?isEnabled@QAction@@QEBA_NXZ"};
     Import<bool(const Object*)> actionSeparator{"?isSeparator@QAction@@QEBA_NXZ"};
     Import<void(Object*, int)> actionActivate{"?activate@QAction@@QEAAXW4ActionEvent@1@@Z"};
     Import<Object*(const Object*)> viewModel{"?model@QAbstractItemView@@QEBAPEAVQAbstractItemModel@@XZ"};
     Import<void(Object*, const void*)> viewSetCurrent{"?setCurrentIndex@QAbstractItemView@@QEAAXAEBVQModelIndex@@@Z"};
     int* mouseButtons = static_cast<int*>(Signal("?mouse_buttons@QGuiApplicationPrivate@@2V?$QFlags@W4MouseButton@Qt@@@@A"));
+
+    Import<void*(void*)> pixmapNew{"??0QPixmap@@QEAA@XZ"};
+    Import<bool(void*, const void*, unsigned, const char*, int)> pixmapLoad{"?loadFromData@QPixmap@@QEAA_NPEBEIPEBDV?$QFlags@W4ImageConversionFlag@Qt@@@@@Z"};
+    Import<void*(void*, const void*)> iconNew{"??0QIcon@@QEAA@AEBVQPixmap@@@Z"};
+    Import<void(const void*)> setAppIcon{"?setWindowIcon@QApplication@@SAXAEBVQIcon@@@Z"};
+    Import<void(Object*, const void*)> setWidgetIcon{"?setWindowIcon@QWidget@@QEAAXAEBVQIcon@@@Z"};
 
     const MetaObject* widgetMeta = Meta("?staticMetaObject@QWidget@@2UQMetaObject@@B");
     const MetaObject* tabWidgetMeta = Meta("?staticMetaObject@QTabWidget@@2UQMetaObject@@B");
@@ -95,6 +106,7 @@ struct Api {
     const MetaObject* lineEditMeta = Meta("?staticMetaObject@QLineEdit@@2UQMetaObject@@B");
     const MetaObject* keyEditMeta = Meta("?staticMetaObject@QKeySequenceEdit@@2UQMetaObject@@B");
     const MetaObject* listViewMeta = Meta("?staticMetaObject@QListView@@2UQMetaObject@@B");
+    const MetaObject* labelMeta = Meta("?staticMetaObject@QLabel@@2UQMetaObject@@B");
     const MetaObject* actionMeta = Meta("?staticMetaObject@QAction@@2UQMetaObject@@B");
     void* buttonClicked = Signal("?clicked@QAbstractButton@@QEAAX_N@Z");
     void* lineEditChanged = Signal("?textChanged@QLineEdit@@QEAAXAEBVQString@@@Z");
