@@ -1,0 +1,23 @@
+name: scan
+on:
+  push:
+    branches: [scan]
+permissions:
+  contents: read
+jobs:
+  defender:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - shell: pwsh
+        run: |
+          $mp = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe"
+          Get-ChildItem "$env:ProgramData\Microsoft\Windows Defender\Platform\*\MpCmdRun.exe" -ErrorAction SilentlyContinue | Select-Object -Last 1 | ForEach-Object { $mp = $_.FullName }
+          & $mp -SignatureUpdate
+          Get-MpComputerStatus | Format-List AMRunningMode, AntivirusSignatureVersion, RealTimeProtectionEnabled
+          Get-ChildItem download -Recurse -File | ForEach-Object {
+            "== $($_.FullName)"
+            & $mp -Scan -ScanType 3 -File $_.FullName -DisableRemediation
+            "exit $LASTEXITCODE"
+          }
+          exit 0
