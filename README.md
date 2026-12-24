@@ -6,7 +6,7 @@ Not made or endorsed by Autodesk.
 
 ## Use
 
-Download: [Meshmixtended-test3.zip](https://github.com/Smegoligga/Meshmixtended/raw/main/download/Meshmixtended-test3.zip)
+Download: [Meshmixtended-test4.zip](https://github.com/Smegoligga/Meshmixtended/raw/main/download/Meshmixtended-test3.zip)
 
 1. Unzip it and put `Meshmixtended.exe` and `MeshmixtendedCore.dll` in the same folder, anywhere.
 2. Run `Meshmixtended.exe`. Dropping a scan on it opens the scan.
