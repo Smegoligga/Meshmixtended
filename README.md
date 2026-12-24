@@ -6,8 +6,10 @@ Not made or endorsed by Autodesk.
 
 ## Use
 
+Download: [Meshmixtended-test2.zip](https://github.com/Smegoligga/Meshmixtended/raw/main/download/Meshmixtended-test2.zip)
+
 1. Close every Meshmixer window.
-2. Put `Meshmixtended.exe` and `MeshmixtendedCore.dll` in the same folder, anywhere.
+2. Unzip it and put `Meshmixtended.exe` and `MeshmixtendedCore.dll` in the same folder, anywhere.
 3. Run `Meshmixtended.exe`. Dropping a scan on it opens the scan.
 
 Start Meshmixer from its normal shortcut to use the stock version. The fixes only apply to version 3.5.474.
