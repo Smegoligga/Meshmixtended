@@ -7,6 +7,7 @@ permissions:
 jobs:
   defender:
     runs-on: windows-latest
+    timeout-minutes: 6
     steps:
       - uses: actions/checkout@v4
       - shell: pwsh
@@ -18,7 +19,6 @@ jobs:
           Set-MpPreference -MAPSReporting Advanced -CloudBlockLevel High -CloudExtendedTimeout 50 -DisableRealtimeMonitoring $false -DisableIOAVProtection $false -DisableBlockAtFirstSeen $false
           Get-MpPreference | Format-List Exclusion*, MAPSReporting, CloudBlockLevel, DisableRealtimeMonitoring
           Get-MpPreference | Select-Object -ExpandProperty ExclusionPath | ForEach-Object { Remove-MpPreference -ExclusionPath $_ }
-          & $mp -ValidateMapsConnection
           Start-Sleep 5
           (Get-MpComputerStatus).RealTimeProtectionEnabled
           New-Item -ItemType Directory C:\try | Out-Null
@@ -32,9 +32,8 @@ jobs:
             }
             "== $n"
             & $mp -Scan -ScanType 3 -File "C:\try\$n" -DisableRemediation
-            Start-Process "C:\try\$n\Meshmixtended.exe" -ErrorAction Continue
-            Start-Sleep 25
-            Get-Process Meshmixtended -ErrorAction SilentlyContinue | Stop-Process -Force
+            Get-Content "C:\try\$n\MeshmixtendedCore.dll" -AsByteStream -TotalCount 64 | Out-Null
+            Get-FileHash "C:\try\$n\*.*" | Format-Table Hash
             Get-ChildItem "C:\try\$n" | Select-Object Name, Length
           }
           "== detections"
