@@ -15,9 +15,30 @@ jobs:
           Get-ChildItem "$env:ProgramData\Microsoft\Windows Defender\Platform\*\MpCmdRun.exe" -ErrorAction SilentlyContinue | Select-Object -Last 1 | ForEach-Object { $mp = $_.FullName }
           & $mp -SignatureUpdate
           Get-MpComputerStatus | Format-List AMRunningMode, AntivirusSignatureVersion, RealTimeProtectionEnabled
-          Get-ChildItem download -Recurse -File | ForEach-Object {
-            "== $($_.FullName)"
-            & $mp -Scan -ScanType 3 -File $_.FullName -DisableRemediation
-            "exit $LASTEXITCODE"
+          Set-MpPreference -MAPSReporting Advanced -CloudBlockLevel High -CloudExtendedTimeout 50 -DisableRealtimeMonitoring $false -DisableIOAVProtection $false -DisableBlockAtFirstSeen $false
+          Get-MpPreference | Format-List Exclusion*, MAPSReporting, CloudBlockLevel, DisableRealtimeMonitoring
+          Get-MpPreference | Select-Object -ExpandProperty ExclusionPath | ForEach-Object { Remove-MpPreference -ExclusionPath $_ }
+          & $mp -ValidateMapsConnection
+          Start-Sleep 5
+          (Get-MpComputerStatus).RealTimeProtectionEnabled
+          New-Item -ItemType Directory C:\try | Out-Null
+          foreach ($n in 'test3','test4') {
+            $z = "C:\try\$n.zip"
+            Copy-Item "download\Meshmixtended-$n.zip" $z
+            Set-Content -Path $z -Stream Zone.Identifier -Value "[ZoneTransfer]`nZoneId=3`nHostUrl=https://github.com/"
+            Expand-Archive $z "C:\try\$n"
+            Get-ChildItem "C:\try\$n" -File | ForEach-Object {
+              Set-Content -Path $_.FullName -Stream Zone.Identifier -Value "[ZoneTransfer]`nZoneId=3`nHostUrl=https://github.com/"
+            }
+            "== $n"
+            & $mp -Scan -ScanType 3 -File "C:\try\$n" -DisableRemediation
+            Start-Process "C:\try\$n\Meshmixtended.exe" -ErrorAction Continue
+            Start-Sleep 25
+            Get-Process Meshmixtended -ErrorAction SilentlyContinue | Stop-Process -Force
+            Get-ChildItem "C:\try\$n" | Select-Object Name, Length
           }
+          "== detections"
+          Get-MpThreatDetection | Format-List ThreatID, Resources, ProcessName
+          Get-MpThreat | Format-List ThreatName, Resources
+          Get-WinEvent -LogName 'Microsoft-Windows-Windows Defender/Operational' -MaxEvents 30 | Where-Object Id -in 1006,1015,1116,1117,1121,1122 | Format-List Id, Message
           exit 0
