@@ -6,7 +6,7 @@ Not made or endorsed by Autodesk.
 
 ## Use
 
-Download: [Meshmixtended-test4.zip](https://github.com/Smegoligga/Meshmixtended/raw/main/download/Meshmixtended-test3.zip)
+Download: [Meshmixtended-test5.zip](https://github.com/Smegoligga/Meshmixtended/raw/main/download/Meshmixtended-test5.zip)
 
 1. Unzip it and put `Meshmixtended.exe` and `MeshmixtendedCore.dll` in the same folder, anywhere.
 2. Run `Meshmixtended.exe`. Dropping a scan on it opens the scan.
@@ -19,8 +19,11 @@ Start Meshmixer from its normal shortcut to use the stock version. Both can be o
 
 - Crash when Make Solid runs more than once on some scans.
 - Crash when Escape is pressed while Meshmixer is still working on something.
-- Crash when a tool is started while another one is closing, such as key 1 after Make Solid.
+- Crash when a tool is started, accepted or cancelled while another one is closing, such as key 1 after Make Solid.
+- Crash with the stencil brush after everything was deleted.
 - Crash when Make Solid starts with nothing to work on, or when the accuracy needs more memory than the PC has. The accuracy is only lowered when it would not have fit, and a message says so.
+- The scan turning purple or dark red, with Extrude doing nothing. It happened when the edge of the selection touched itself at a single corner, such as two holes that meet at a point.
+- Models turning pink and inside out after Extrude. X, Y and Z ignored which way the scan faces, so a jaw with its teeth down got its base pushed through the teeth. A negative offset now always puts the base behind the scan.
 - Lag with the stencil brush (Sculpt > Surface). Moving the mouse no longer recalculates the brush. It only does that while painting.
 - Large STL files open faster: 2.3 million triangles went from 38 to 8 seconds on the test machine.
 
@@ -51,7 +54,8 @@ Starting values and the keys above are in the tray icon > Open settings.
 
 ## Known problems
 
-- A selection sometimes turns purple and Extrude does nothing. The cause isn't known yet. F7 gets out of it.
+- Extrude still does nothing, with the selection in dark red, when only part of the scan is selected and that part reaches the open edge of the scan. Select the whole scan (F8), or keep the selection away from the edge.
+- A base over holes that touch has a few overlapping edges at that point. Make Solid cleans them up.
 
 If it crashes, the message says where, and `%APPDATA%\Meshmixtended\crash.txt` has the rest. That file has program addresses only, no file names.
 

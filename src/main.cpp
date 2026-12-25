@@ -456,7 +456,12 @@ public:
         Store(open->name, values);
     }
     void Started(mm::Remote& remote, const Config& config, const std::string& name) {  // begun by one of our actions
-        for (const auto& tool : mm::Tools()) if (tool.name == name) { Apply(remote, config, tool); return; }
+        for (const auto& tool : mm::Tools()) {
+            if (tool.name != name) continue;
+            try { Apply(remote, config, tool); }
+            catch (const mm::RemoteError&) { if (now_.state != State::Fresh) throw; }  // still calculating: the next poll does it
+            return;
+        }
         now_ = {};
     }
 

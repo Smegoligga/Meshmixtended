@@ -1,6 +1,9 @@
 // Compares our encoder byte for byte with Autodesk's own mm-api encoder, and checks the parsers.
 #include <cstdio>
 #include <memory>
+#include <random>
+#include "../src/core/fast_stl.hpp"
+#include "../src/core/selection.hpp"
 #include "../src/default_config.hpp"
 #include "../src/macro.hpp"
 #include "StoredCommands.h"
@@ -64,6 +67,72 @@ int main() {
         ++actions; CHECK(ParseAction(line.substr(0, eq), line.substr(eq + 1), a, e));
     }
     CHECK(actions == 11);
+    // Collapsed triangles are left out, and points only they used with them.
+    const auto stl = [](const std::vector<std::vector<float>>& triangles) {
+        Bytes b(84); const uint32_t n = uint32_t(triangles.size()); std::memcpy(&b[80], &n, 4);
+        for (const auto& t : triangles) { b.resize(b.size() + 12); const auto* p = reinterpret_cast<const uint8_t*>(t.data()); b.insert(b.end(), p, p + 36); b.resize(b.size() + 2); }
+        return b;
+    };
+    const std::vector<std::vector<float>> solid{{0,0,0, 0,1,0, 1,0,0}, {0,0,0, 1,0,0, 0,0,1}, {1,0,0, 0,1,0, 0,0,1}, {0,1,0, 0,0,0, 0,0,1}};
+    auto extra = solid; extra.insert(extra.begin(), {9,9,9, 9,9,9, 0,1,0}); extra.push_back({1,0,0, 0,0,1, 1,0,0});
+    core::IndexedMesh plain, cleaned;
+    const Bytes one = stl(solid), other = stl(extra), none = stl({{1,1,1, 1,1,1, 2,2,2}});
+    CHECK(core::ReadBinaryStl(one.data(), one.size(), plain) == core::StlVerdict::Ok && plain.points.size() == 12 && plain.corners.size() == 12);
+    CHECK(core::ReadBinaryStl(other.data(), other.size(), cleaned) == core::StlVerdict::Ok && cleaned.points.size() == 12 && cleaned.corners.size() == 12);
+    bool same = true;
+    for (size_t i = 0; i < 12; ++i) for (size_t k = 0; k < 3; ++k) same &= plain.points[size_t(plain.corners[i]) * 3 + k] == cleaned.points[size_t(cleaned.corners[i]) * 3 + k];
+    CHECK(same);
+    CHECK(core::ReadBinaryStl(none.data(), none.size(), cleaned) == core::StlVerdict::NotBinary);
+    // A selection that touches itself at one corner is opened up there, and nothing else changes.
+    {
+        const int size = 6;  // a flat sheet of 6 x 6 squares, two triangles each
+        std::vector<core::Corners> sheet;
+        const auto at = [](int x, int y) { return y * (size + 1) + x; };
+        for (int y = 0; y < size; ++y) for (int x = 0; x < size; ++x) {
+            sheet.push_back({at(x, y), at(x + 1, y), at(x + 1, y + 1)});
+            sheet.push_back({at(x, y), at(x + 1, y + 1), at(x, y + 1)});
+        }
+        const auto squares = [](std::vector<std::pair<int, int>> list) {
+            std::vector<int> out;
+            for (const auto& [x, y] : list) { out.push_back((y * size + x) * 2); out.push_back((y * size + x) * 2 + 1); }
+            std::sort(out.begin(), out.end());
+            return out;
+        };
+        const auto fixed = [&](const std::vector<core::Corners>& mesh, const std::vector<int>& from) {
+            core::PinchFix fix(mesh, from);
+            const bool changed = fix.run();
+            const auto after = fix.selection();
+            CHECK(changed == (after != from));
+            CHECK(std::includes(after.begin(), after.end(), from.begin(), from.end()));
+            core::PinchFix again(mesh, after);
+            CHECK(!again.run());
+            return after;
+        };
+        std::vector<int> everything(sheet.size());
+        for (size_t i = 0; i < everything.size(); ++i) everything[i] = int(i);
+        CHECK(fixed(sheet, everything) == everything);
+        CHECK(fixed(sheet, {}).empty());
+        const auto block = squares({{1, 1}, {2, 1}, {1, 2}, {2, 2}});
+        CHECK(fixed(sheet, block) == block);
+        const auto apart = squares({{1, 2}, {2, 1}});  // two patches that only share a corner: Extrude can do these
+        CHECK(fixed(sheet, apart) == apart);
+        const auto ring = squares({{1, 1}, {2, 1}, {3, 1}, {1, 2}, {3, 2}, {1, 3}, {2, 3}});  // comes back to its own corner
+        const auto closed = fixed(sheet, ring);
+        CHECK(closed.size() > ring.size() && closed.size() <= ring.size() + 6 && std::includes(closed.begin(), closed.end(), ring.begin(), ring.end()));
+        auto holed = sheet;  // two holes that touch at one corner of the surface
+        for (const int t : squares({{2, 2}, {3, 3}})) holed[size_t(t)] = {-1, -1, -1};
+        std::vector<int> all;
+        for (size_t i = 0; i < holed.size(); ++i) if (holed[i][0] >= 0) all.push_back(int(i));
+        CHECK(fixed(holed, all) == all);  // the whole surface stays as it is
+        const auto ending = squares({{0, 0}, {1, 1}, {0, 2}, {0, 1}, {1, 0}, {2, 0}, {2, 1}, {1, 3}, {1, 4}, {0, 4}});
+        CHECK(fixed(sheet, ending) == ending);  // ends partly at the edge of the sheet
+        std::mt19937 random(7);
+        for (int round = 0; round < 400; ++round) {
+            std::vector<int> any;
+            for (const int t : round % 2 ? all : everything) if (random() % 4) any.push_back(t);
+            fixed(round % 2 ? holed : sheet, any);
+        }
+    }
     std::printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;
 }

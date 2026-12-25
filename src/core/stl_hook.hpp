@@ -37,7 +37,7 @@ inline bool WriteAll(HANDLE file, const void* data, size_t size) {
 
 // Welds `path` and writes it as an indexed file; empty when the original reader should do the work.
 inline std::wstring ConvertStl(const wchar_t* path, std::string& note) {
-    static constexpr const char* kWhy[] = {"", "not a plain binary STL", "bad numbers", "collapsed triangles", "non-manifold edges", "cracks", "collapsed holes"};
+    static constexpr const char* kWhy[] = {"", "not a plain binary STL", "bad numbers", "non-manifold edges", "cracks", "collapsed holes"};
     std::wstring result;
     const HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
     if (file == INVALID_HANDLE_VALUE) return result;

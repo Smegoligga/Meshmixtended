@@ -1,5 +1,7 @@
 #include "brush.hpp"
 #include "dialogs.hpp"
+#include "extrude.hpp"
+#include "pinch.hpp"
 #include "keybinds.hpp"
 #include "memory_guard.hpp"
 #include "crash.hpp"
@@ -134,6 +136,9 @@ extern "C" __declspec(dllexport) DWORD WINAPI Start(void*) {
         if (const HWND launcher = FindWindowW(L"MeshmixtendedWindow", nullptr)) PostMessageW(launcher, WM_APP + 4, from, LPARAM(to));
     }) ? "Memory guard on." : "Memory guard NOT applied.");
     Log(core::PatchIdleStencil(base) ? "Faster stencil brush on." : "Faster stencil brush NOT applied.");
+    Log(core::PatchBrushOnNothing(base) ? "Brush crash fix on." : "Brush crash fix NOT applied.");
+    Log(core::PatchExtrudeAxis(base) ? "Extrude direction fix on." : "Extrude direction fix NOT applied.");
+    Log(core::PatchExtrudeSelection(base, Log) ? "Extrude selection fix on." : "Extrude selection fix NOT applied.");
     Log(core::PatchSmallLists(base) ? "Faster small lists on." : "Faster small lists NOT applied.");
     Log(core::HookStlImport(base, Log) ? "Fast STL import on." : "Fast STL import NOT applied.");
     if (!qt::Load()) { Log("Qt functions missing: keybinds, folders and stencils left off."); return 1; }

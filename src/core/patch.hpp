@@ -18,7 +18,7 @@ inline uint8_t* Base() { return reinterpret_cast<uint8_t*>(GetModuleHandleW(null
 class Assembler {  // just enough to lay out a stub: raw bytes and rel32 jumps
 public:
     explicit Assembler(uint8_t* at) : at_(at) {}
-    Assembler& bytes(std::initializer_list<uint8_t> b) { code_.insert(code_.end(), b); return *this; }
+    Assembler& bytes(const std::vector<uint8_t>& b) { code_.insert(code_.end(), b.begin(), b.end()); return *this; }
     Assembler& jump(std::initializer_list<uint8_t> opcode, const uint8_t* target) {
         bytes(opcode);
         const auto rel = int32_t(target - (at_ + code_.size() + 4));
@@ -78,8 +78,11 @@ inline bool PatchMakeSolidFill(uint8_t* base) {
 // is left Meshmixer follows an empty pointer: key 1 after Make Solid, for one. The stub goes on to
 // where Meshmixer goes when there is nothing more to ask.
 inline bool PatchNoToolLeft(uint8_t* base) {
-    struct Site { uint32_t at, none; };
-    constexpr Site kSites[] = {{0x79DA87, 0x79DB51}, {0x7A4BE7, 0x7A4BF0}, {0x7A5154, 0x7A515D}};
+    struct Site { uint32_t at, none; std::vector<uint8_t> rest; };
+    const std::vector<uint8_t> ask = {0x48, 0x8B, 0x01};                 // mov rax, [rcx]
+    const std::vector<uint8_t> finish = {0x0F, 0x28, 0x44, 0x24, 0x30};  // movaps xmm0, [rsp+30h]: Accept and Cancel
+    const Site kSites[] = {{0x79DA87, 0x79DB51, ask}, {0x7A4BE7, 0x7A4BF0, ask}, {0x7A5154, 0x7A515D, ask},
+                           {0x7A4941, 0x7A49AC, finish}, {0x7A4F3A, 0x7A4FA5, finish}};
     bool ok = true;
     for (const Site& s : kSites) {
         uint8_t* site = base + s.at;
@@ -89,15 +92,17 @@ inline bool PatchNoToolLeft(uint8_t* base) {
         a.bytes({0x48, 0x8B, 0x08})                 // mov rcx, [rax]
             .bytes({0x48, 0x85, 0xC9})              // test rcx, rcx
             .jump({0x0F, 0x84}, base + s.none)      // jz none
-            .bytes({0x48, 0x8B, 0x01})              // mov rax, [rcx]
-            .jump({0xE9}, site + 6);
+            .bytes(s.rest)
+            .jump({0xE9}, site + 3 + s.rest.size());
         std::memcpy(stub, a.code().data(), a.code().size());
         DWORD old = 0;
         if (!VirtualProtect(stub, 0x1000, PAGE_EXECUTE_READ, &old)) return false;
         FlushInstructionCache(GetCurrentProcess(), stub, a.code().size());
         Assembler jump(site);
-        jump.jump({0xE9}, stub).bytes({0x90});
-        ok &= WriteCode(site, {0x48, 0x8B, 0x08, 0x48, 0x8B, 0x01}, jump.code());
+        jump.jump({0xE9}, stub).bytes(std::vector<uint8_t>(s.rest.size() - 2, 0x90));
+        std::vector<uint8_t> was = {0x48, 0x8B, 0x08};
+        was.insert(was.end(), s.rest.begin(), s.rest.end());
+        ok &= WriteCode(site, was, jump.code());
     }
     return ok;
 }

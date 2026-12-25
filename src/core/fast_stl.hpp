@@ -1,7 +1,7 @@
 #pragma once
 // Binary STL -> indexed mesh by exact corner matching, closing one- and two-triangle holes as
-// Meshmixer does. Files its own reader has to repair further (cracks, collapsed holes, non-manifold or
-// degenerate triangles, bad numbers) are refused, so the caller falls back to that reader.
+// Meshmixer does and leaving out collapsed triangles. Files its own reader has to repair further (cracks,
+// collapsed holes, non-manifold edges, bad numbers) are refused, so the caller falls back to that reader.
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -18,7 +18,7 @@ namespace core {
 
 struct IndexedMesh { std::vector<float> points; std::vector<int32_t> corners; };
 
-enum class StlVerdict { Ok, NotBinary, BadNumber, Degenerate, NonManifold, Crack, SmallHole };
+enum class StlVerdict { Ok, NotBinary, BadNumber, NonManifold, Crack, SmallHole };
 
 namespace detail {
 inline uint64_t Mix(uint64_t h) { h ^= h >> 32; h *= 0xd6e8feb86659fd93ull; h ^= h >> 32; h *= 0xd6e8feb86659fd93ull; return h ^ (h >> 32); }
@@ -36,6 +36,19 @@ struct Edges {  // open addressing; value packs forward/backward use counts
     std::unique_ptr<uint64_t[]> key;
     std::unique_ptr<uint8_t[]> used;
 };
+
+inline void DropUnusedPoints(IndexedMesh& m) {
+    std::vector<int32_t> moved(m.points.size() / 3, -1);
+    for (int32_t c : m.corners) moved[size_t(c)] = 0;
+    int32_t count = 0;
+    for (size_t i = 0; i < moved.size(); ++i) {
+        if (moved[i] < 0) continue;
+        std::copy_n(&m.points[i * 3], 3, &m.points[size_t(count) * 3]);
+        moved[i] = count++;
+    }
+    m.points.resize(size_t(count) * 3);
+    for (int32_t& c : m.corners) c = moved[size_t(c)];
+}
 
 // Fills next[b] = a for every open edge a->b, the corners on a rim, and those on two rims at once.
 // False when an edge has more than one triangle on the same side.
@@ -106,6 +119,7 @@ inline StlVerdict ReadBinaryStl(const uint8_t* data, size_t size, IndexedMesh& o
     out.corners.resize(size_t(n) * 3);
     out.points.reserve(size_t(n) * 3 / 2 + 64);
     double lengths = 0;
+    size_t kept = 0;
     for (uint32_t t = 0; t < n; ++t) {
         float v[9];
         std::memcpy(v, data + kHeader + kTriangle * t + 12, sizeof v);
@@ -130,12 +144,18 @@ inline StlVerdict ReadBinaryStl(const uint8_t* data, size_t size, IndexedMesh& o
             }
             id[c] = table[i];
         }
-        if (id[0] == id[1] || id[1] == id[2] || id[2] == id[0]) return StlVerdict::Degenerate;
-        std::memcpy(&out.corners[size_t(t) * 3], id, sizeof id);
+        // Two corners in one spot: no area, and its neighbours already share the remaining edge.
+        if (id[0] == id[1] || id[1] == id[2] || id[2] == id[0]) continue;
+        std::memcpy(&out.corners[3 * kept++], id, sizeof id);
         const float dx = v[3] - v[0], dy = v[4] - v[1], dz = v[5] - v[2];
         lengths += std::sqrt(double(dx) * dx + double(dy) * dy + double(dz) * dz);
     }
     table = {};
+    if (!kept) return StlVerdict::NotBinary;
+    if (kept < n) {
+        out.corners.resize(kept * 3);
+        detail::DropUnusedPoints(out);
+    }
 
     std::vector<int32_t> next, rim;
     std::vector<int32_t> pinched;  // corners where two rims touch
@@ -167,11 +187,11 @@ inline StlVerdict ReadBinaryStl(const uint8_t* data, size_t size, IndexedMesh& o
             const int32_t b = next[size_t(start)], c = next[size_t(b)], d = next[size_t(c)];
             if (distance2(start, c) <= distance2(b, d)) out.corners.insert(out.corners.end(), {start, b, c, start, c, d});
             else out.corners.insert(out.corners.end(), {start, b, d, b, c, d});
-        } else if (length <= kSmallLoop && rimLength < lengths / n) return StlVerdict::SmallHole;
+        } else if (length <= kSmallLoop && rimLength < lengths / double(kept)) return StlVerdict::SmallHole;
     }
     // Rim corners almost on top of each other are a crack the original reader closes.
     if (!rim.empty()) {
-        const float tolerance = float(lengths / n * 0.25), cell = tolerance > 0 ? tolerance : 1e-6f;
+        const float tolerance = float(lengths / double(kept) * 0.25), cell = tolerance > 0 ? tolerance : 1e-6f;
         const size_t gridMask = std::bit_ceil(rim.size() * 2) - 1;
         std::vector<int32_t> head(gridMask + 1, -1), chain(rim.size(), -1);
         auto hash = [&](int64_t x, int64_t y, int64_t z) { return Mix(Mix(uint64_t(x) * 73856093u ^ uint64_t(y) * 19349663u) ^ uint64_t(z) * 83492791u) & gridMask; };
