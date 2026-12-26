@@ -22,7 +22,7 @@ jobs:
           Start-Sleep 5
           (Get-MpComputerStatus).RealTimeProtectionEnabled
           New-Item -ItemType Directory C:\try | Out-Null
-          foreach ($n in 'test3','test4') {
+          foreach ($n in 'test6') {
             $z = "C:\try\$n.zip"
             Copy-Item "download\Meshmixtended-$n.zip" $z
             Set-Content -Path $z -Stream Zone.Identifier -Value "[ZoneTransfer]`nZoneId=3`nHostUrl=https://github.com/"
