@@ -101,11 +101,10 @@ int main() {
         const auto fixed = [&](const std::vector<core::Corners>& mesh, const std::vector<int>& from) {
             core::PinchFix fix(mesh, from);
             const bool changed = fix.run();
-            const auto after = fix.selection();
-            CHECK(changed == (after != from));
-            CHECK(std::includes(after.begin(), after.end(), from.begin(), from.end()));
+            const auto after = changed ? fix.selection() : from;
+            CHECK(!changed || (after != from && !after.empty()));
             core::PinchFix again(mesh, after);
-            CHECK(!again.run());
+            if (changed) CHECK(!again.run());
             return after;
         };
         std::vector<int> everything(sheet.size());
@@ -124,8 +123,11 @@ int main() {
         std::vector<int> all;
         for (size_t i = 0; i < holed.size(); ++i) if (holed[i][0] >= 0) all.push_back(int(i));
         CHECK(fixed(holed, all) == all);  // the whole surface stays as it is
-        const auto ending = squares({{0, 0}, {1, 1}, {0, 2}, {0, 1}, {1, 0}, {2, 0}, {2, 1}, {1, 3}, {1, 4}, {0, 4}});
-        CHECK(fixed(sheet, ending) == ending);  // ends partly at the edge of the sheet
+        const auto ending = squares({{0, 1}, {1, 1}, {2, 1}, {0, 2}, {1, 2}, {2, 2}, {0, 3}, {1, 3}, {2, 3}});  // three rows in from the edge
+        const auto inside = fixed(sheet, ending);
+        CHECK(!inside.empty() && std::includes(ending.begin(), ending.end(), inside.begin(), inside.end()));
+        for (const int i : inside) for (const int p : sheet[size_t(i)]) CHECK(p % (size + 1) != 0);
+        CHECK(fixed(sheet, squares({{0, 0}})) == squares({{0, 0}}));  // nothing would be left, so it stays
         std::mt19937 random(7);
         for (int round = 0; round < 400; ++round) {
             std::vector<int> any;

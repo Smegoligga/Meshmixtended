@@ -83,7 +83,7 @@ inline bool __fastcall StartExtrudeUnpinched(uint8_t* extruder, IntSet* selectio
             PinchFix fix(mesh, before);
             if (fix.run()) {
                 const std::vector<int> after = fix.selection();
-                if (g_pinchLog) g_pinchLog("Extrude: selection opened up where it touched itself, " + std::to_string(before.size()) + " to " + std::to_string(after.size()) + " triangles.");
+                if (g_pinchLog) g_pinchLog("Extrude: selection adjusted so it can be extruded, " + std::to_string(before.size()) + " to " + std::to_string(after.size()) + " triangles.");
                 ReadOnlySet opened(after);
                 return g_startExtrude(extruder, opened.get(), hint);
             }

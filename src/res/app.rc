@@ -1,8 +1,8 @@
 1 ICON "icon.ico"
 
 1 VERSIONINFO
-FILEVERSION 0,3,2,0
-PRODUCTVERSION 0,3,2,0
+FILEVERSION 0,3,3,0
+PRODUCTVERSION 0,3,3,0
 FILEOS 0x40004L
 FILETYPE 1L
 BEGIN
@@ -12,10 +12,10 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Smegoligga"
             VALUE "FileDescription", "Meshmixtended"
-            VALUE "FileVersion", "0.3.2"
+            VALUE "FileVersion", "0.3.3"
             VALUE "OriginalFilename", "Meshmixtended.exe"
             VALUE "ProductName", "Meshmixtended"
-            VALUE "ProductVersion", "0.3.2"
+            VALUE "ProductVersion", "0.3.3"
             VALUE "Comments", "https://github.com/Smegoligga/Meshmixtended"
         END
     END

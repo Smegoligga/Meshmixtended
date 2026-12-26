@@ -1,6 +1,7 @@
 #include "brush.hpp"
 #include "dialogs.hpp"
 #include "extrude.hpp"
+#include "messages.hpp"
 #include "pinch.hpp"
 #include "keybinds.hpp"
 #include "memory_guard.hpp"
@@ -142,6 +143,7 @@ extern "C" __declspec(dllexport) DWORD WINAPI Start(void*) {
     Log(core::PatchSmallLists(base) ? "Faster small lists on." : "Faster small lists NOT applied.");
     Log(core::HookStlImport(base, Log) ? "Fast STL import on." : "Fast STL import NOT applied.");
     if (!qt::Load()) { Log("Qt functions missing: keybinds, folders and stencils left off."); return 1; }
+    Log(core::ExplainSelections(base) ? "Bridge and Handle say what they need." : "Bridge and Handle messages NOT changed.");
     core::g_folders = new core::Folders(g_dataDir / L"folders.txt");
     int count = 0;
     LPWSTR* args = CommandLineToArgvW(GetCommandLineW(), &count);

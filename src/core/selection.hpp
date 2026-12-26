@@ -1,8 +1,9 @@
 #pragma once
 // When the edge of a selection comes back to the same point, such as two holes that touch at one corner,
 // Extrude paints the whole selection dark red and does nothing. A person can hardly see that corner, let
-// alone fix it. Here the few triangles around it are added to what gets extruded. A patch that ends partly
-// at the open edge of the scan is left alone, because Extrude builds no wall there.
+// alone fix it. Here the few triangles around it are added to what gets extruded. It does the same with a
+// patch that ends partly at the open edge of the scan, because it builds no wall there. Such a patch is
+// taken one row of triangles back from that edge.
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -39,7 +40,8 @@ public:
             suspects.clear();
             for (const int p : next) if (pinched(p)) suspects.push_back(p);
         }
-        return any && keep();
+        any |= trim();
+        return any && std::any_of(state_.begin(), state_.end(), [](State s) { return s != Out; });
     }
 
     std::vector<int> selection() const {
@@ -50,7 +52,7 @@ public:
     }
 
 private:
-    enum State : uint8_t { Out, In, Added };
+    enum State : uint8_t { Out, In };
     using Fan = std::vector<int>;
 
     bool in(int t) const { return state_[size_t(t)] != Out; }
@@ -148,28 +150,57 @@ private:
 
     Fan close(int p) {  // returns the triangles it added
         Fan added;
-        const Fan all(around_.begin() + ptrdiff_t(first_[size_t(p)]), around_.begin() + ptrdiff_t(first_[size_t(p) + 1]));
-        for (const Fan& piece : fans(p, all)) {  // more than one where two holes of the scan touch
+        for (const Fan& piece : fans(p, allAround(p))) {  // more than one where two holes of the scan touch
             if (!samePatchTwice(fans(p, selected(piece)))) continue;
-            for (const int t : piece) if (!in(t)) { state_[size_t(t)] = Added; added.push_back(t); }
+            for (const int t : piece) if (!in(t)) { state_[size_t(t)] = In; added.push_back(t); }
         }
         return added;
     }
 
-    bool keep() {  // takes back what was added to a patch that ends partly at the open edge of the scan
-        label();
-        std::vector<bool> ends(size_t(patches_), false);
-        for (int p = 0; p + 1 < int(first_.size()); ++p) {
-            const auto from = around_.begin() + ptrdiff_t(first_[size_t(p)]), to = around_.begin() + ptrdiff_t(first_[size_t(p) + 1]);
-            if (std::all_of(from, to, [&](int t) { return in(t); }) || std::none_of(from, to, [&](int t) { return in(t); })) continue;
-            if (!openSides(p, [](int) { return true; })) continue;
-            for (auto t = from; t != to; ++t) if (in(*t)) ends[size_t(patch_[size_t(*t)])] = true;
+    Fan allAround(int p) const {
+        return Fan(around_.begin() + ptrdiff_t(first_[size_t(p)]), around_.begin() + ptrdiff_t(first_[size_t(p) + 1]));
+    }
+
+    bool trim() {
+        const int points = int(first_.size()) - 1;
+        std::vector<int> edge(size_t(points), -1);  // which open edge of the scan a point is on
+        const auto root = [&](int p) {
+            while (edge[size_t(p)] != p) p = edge[size_t(p)] = edge[size_t(edge[size_t(p)])];
+            return p;
+        };
+        std::vector<int> edgePoints;
+        for (int p = 0; p < points; ++p) if (openSides(p, [](int) { return true; })) { edge[size_t(p)] = p; edgePoints.push_back(p); }
+        for (const int p : edgePoints) {
+            openSides(p, [](int) { return true; });
+            for (const int q : rim_) edge[size_t(root(q))] = root(p);
         }
         bool any = false;
-        for (size_t t = 0; t < state_.size(); ++t) {
-            if (state_[t] != Added) continue;
-            if (ends[size_t(patch_[t])]) state_[t] = Out;
-            else any = true;
+        for (bool changed = true; changed;) {  // triangles are only taken away, so this ends
+            changed = false;
+            label();
+            std::vector<std::pair<int, int>> partly;  // a patch, and an open edge it covers only a part of
+            for (const int p : edgePoints)
+                for (const Fan& piece : fans(p, allAround(p)))
+                    for (const int t : piece)
+                        if (in(t) && std::any_of(piece.begin(), piece.end(), [&](int u) { return patch_[size_t(u)] != patch_[size_t(t)]; }))
+                            partly.emplace_back(patch_[size_t(t)], root(p));
+            std::sort(partly.begin(), partly.end());
+            partly.erase(std::unique(partly.begin(), partly.end()), partly.end());
+            if (partly.empty() && !any) return false;
+            for (const int p : edgePoints)
+                for (const int t : allAround(p))
+                    if (in(t) && std::binary_search(partly.begin(), partly.end(), std::pair(patch_[size_t(t)], root(p)))) { state_[size_t(t)] = Out; changed = true; }
+            label();
+            for (int p = 0; p < points; ++p) {
+                if (!pinched(p)) continue;
+                for (const Fan& piece : fans(p, allAround(p))) {
+                    const auto groups = fans(p, selected(piece));
+                    if (!samePatchTwice(groups)) continue;
+                    for (size_t g = 1; g < groups.size(); ++g)
+                        for (const int t : groups[g]) { state_[size_t(t)] = Out; changed = true; }
+                }
+            }
+            any |= changed;
         }
         return any;
     }
