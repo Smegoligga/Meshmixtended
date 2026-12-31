@@ -19,4 +19,6 @@ int wmain(int, wchar_t** v) {
     show();
     wprintf(L"point %d\n", pin::Point(pin::Pinned(appData)[0], ours, stock.wstring(), pin::kIdentity)); show();
     wprintf(L"back %d\n", pin::Point(pin::Pinned(appData)[0], stock, stock.wstring(), nullptr)); show();
+    fflush(stdout);
+    return 0;
 }
