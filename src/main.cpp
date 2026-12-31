@@ -21,6 +21,7 @@
 #include "default_config.hpp"
 #include "macro.hpp"
 #include "name_hash.hpp"
+#include "pin.hpp"
 #include "tools.hpp"
 
 namespace fs = std::filesystem;
@@ -33,12 +34,13 @@ constexpr UINT kTrayMessage = WM_APP + 1, kNotifyMessage = WM_APP + 2, kNamedAct
 constexpr UINT kPollMs = 250;
 constexpr int kMaxMaximiseAttempts = 20, kStablePolls = 4;
 constexpr DWORD kCommandTimeoutMs = 5000, kPollTimeoutMs = 8000, kPollEveryMs = 250, kPollRetryMs = 1000, kGeometryTimeoutMs = 60000, kFileTimeoutMs = 180000;
-enum MenuId : UINT { kSettings = 1, kReload, kSnapshots, kTest, kLog, kQuit, kFirstAction = 100 };
+enum MenuId : UINT { kSettings = 1, kReload, kSnapshots, kTest, kLog, kPin, kQuit, kFirstAction = 100 };
 
 struct Setting { std::string key, value; };
 struct Config {
     std::wstring meshmixerPath;
     bool maximise = true;
+    bool meshmixerIcon = true;
     std::vector<Setting> meshmixerIni;
     std::map<std::string, std::map<std::string, mm::ToolValue>> toolDefaults;
     bool rememberTools = true;
@@ -68,6 +70,7 @@ std::mutex g_logMutex;
 std::wstring g_lastSnapshot;  // written by the worker under g_logMutex
 bool g_hotkeysOn = false;
 UINT g_taskbarCreated = 0;
+HICON g_trayIcon = nullptr;  // Meshmixer's, else the program's own
 
 std::wstring Wide(std::string_view s) {
     std::wstring out(size_t(MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), nullptr, 0)), L'\0');
@@ -111,7 +114,7 @@ void AddTrayIcon() {
     auto n = TrayData();
     n.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     n.uCallbackMessage = kTrayMessage;
-    n.hIcon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1));
+    n.hIcon = g_trayIcon ? g_trayIcon : LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1));
     wcscpy_s(n.szTip, kTitle);
     Shell_NotifyIconW(NIM_ADD, &n);
 }
@@ -149,6 +152,7 @@ Config LoadConfig() {
             if (key == "MeshmixerPath") config.meshmixerPath = Wide(value);
             else if (key == "Maximise") config.maximise = value != "0";
             else if (key == "RememberTools") config.rememberTools = value != "0";
+            else if (key == "Icon") config.meshmixerIcon = value != "Meshmixtended";
             else problems += "\nUnknown setting: " + key;
         } else if (section == "[Meshmixer]") {
             if (key.find('/') == std::string::npos) problems += "\nNeeds Section/Key: " + key;
@@ -221,6 +225,67 @@ std::wstring FindMeshmixer() {
     g_config.meshmixerPath = file;
     SavePath(file);
     return file;
+}
+fs::path SelfPath() {
+    wchar_t self[MAX_PATH] = L"";
+    GetModuleFileNameW(nullptr, self, MAX_PATH);
+    return self;
+}
+std::wstring IconFile(const std::wstring& meshmixer) { return g_config.meshmixerIcon ? meshmixer : SelfPath().wstring(); }
+void UseMeshmixerIcon(const std::wstring& meshmixer) {
+    HICON small = nullptr;
+    if (g_trayIcon || !g_config.meshmixerIcon || ExtractIconExW(meshmixer.c_str(), 0, nullptr, &small, 1) == 0 || !small) return;
+    auto n = TrayData();
+    n.uFlags = NIF_ICON;
+    n.hIcon = small;
+    Shell_NotifyIconW(NIM_MODIFY, &n);
+    g_trayIcon = small;  // for when Explorer starts again
+}
+struct Pins { std::vector<pin::Shortcut> stock, ours; };
+Pins FindPins(const std::wstring& meshmixer) {
+    Pins pins;
+    for (auto& shortcut : pin::Pinned(KnownFolder(FOLDERID_RoamingAppData))) {
+        if (pin::SameFile(shortcut.target, meshmixer)) pins.stock.push_back(std::move(shortcut));
+        else if (pin::SameFile(shortcut.target.filename(), L"Meshmixtended.exe")) pins.ours.push_back(std::move(shortcut));
+    }
+    return pins;
+}
+void PointPins(const std::vector<pin::Shortcut>& pins, const std::wstring& meshmixer, bool toUs) {
+    for (const auto& shortcut : pins) {
+        const bool done = toUs ? pin::Point(shortcut, SelfPath(), IconFile(meshmixer), pin::kIdentity) : pin::Point(shortcut, meshmixer, meshmixer, nullptr);
+        if (!done) Notify("Could not change the icon pinned to the taskbar.");
+        else Log(toUs ? "The pinned icon opens Meshmixtended." : "The pinned icon opens Meshmixer.");
+    }
+}
+// The pinned Meshmixer icon can open this program. Asked once; the tray menu has it too.
+void OfferPin(const std::wstring& meshmixer) {
+    const Pins pins = FindPins(meshmixer);
+    std::vector<pin::Shortcut> moved;
+    for (const auto& shortcut : pins.ours) if (!pin::SameFile(shortcut.target, SelfPath())) moved.push_back(shortcut);
+    PointPins(moved, meshmixer, true);  // made by a copy in another folder
+    const fs::path asked = g_dataDir / L"pin-asked.txt";
+    std::error_code ec;
+    bool stock = !pins.stock.empty();
+    if (stock && pins.ours.empty() && !fs::exists(asked, ec)) {
+        std::ofstream(asked) << "The question about the pinned Meshmixer icon was answered.\n";
+        const Modal modal;
+        if (MessageBoxW(nullptr, L"The Meshmixer icon pinned to your taskbar starts Meshmixer without Meshmixtended.\n\nShould it open Meshmixtended from now on? The tray icon's menu can change it back.",
+                        kTitle, MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND) == IDYES) {
+            PointPins(pins.stock, meshmixer, true);
+            stock = false;
+        }
+    }
+    // For MeshmixtendedCore.dll: the icon to show, and whether to join a pinned icon that is still Meshmixer's.
+    SetEnvironmentVariableW(L"MESHMIXTENDED_LOOK", !g_config.meshmixerIcon ? L"own" : stock ? L"stock" : L"meshmixer");
+}
+void SwitchPin() {
+    const std::wstring meshmixer = FindMeshmixer();
+    const Pins pins = FindPins(meshmixer);
+    if (meshmixer.empty()) return;
+    if (pins.stock.empty() && pins.ours.empty()) return Balloon("Meshmixer isn't pinned to the taskbar.");
+    const bool toUs = pins.ours.empty();
+    PointPins(toUs ? pins.stock : pins.ours, meshmixer, toUs);
+    Balloon(toUs ? "The pinned icon opens Meshmixtended from now on." : "The pinned icon opens Meshmixer from now on.");
 }
 void LogVersion(const std::wstring& exe) {
     DWORD ignored = 0;
@@ -320,10 +385,9 @@ uint16_t GivePort(HANDLE process, bool& known) {
     return written ? port : mm::kMeshmixerPort;
 }
 // Puts Meshmixtended in the "Open with" list of scan files, so Windows can be told to always use it.
-void OfferForScans() {
-    wchar_t self[MAX_PATH];
-    GetModuleFileNameW(nullptr, self, MAX_PATH);
-    const std::wstring classes = L"Software\\Classes\\", id = L"Meshmixtended.Scan", quoted = L"\"" + std::wstring(self) + L"\"";
+void OfferForScans(const std::wstring& meshmixer) {
+    const std::wstring classes = L"Software\\Classes\\", id = L"Meshmixtended.Scan", quoted = L"\"" + SelfPath().wstring() + L"\"";
+    const std::wstring icon = L"\"" + IconFile(meshmixer) + L"\",0";
     bool changed = false;
     const auto set = [&](const std::wstring& key, const wchar_t* name, const std::wstring& text) {
         wchar_t now[1024] = L"";
@@ -332,15 +396,25 @@ void OfferForScans() {
         changed |= RegSetKeyValueW(HKEY_CURRENT_USER, key.c_str(), name, REG_SZ, text.c_str(), DWORD((text.size() + 1) * sizeof(wchar_t))) == ERROR_SUCCESS;
     };
     set(classes + id, nullptr, L"3D scan");
-    set(classes + id + L"\\DefaultIcon", nullptr, quoted + L",0");
-    set(classes + id + L"\\shell\\open", L"FriendlyAppName", L"Meshmixtended");
-    set(classes + id + L"\\shell\\open\\command", nullptr, quoted + L" \"%1\"");
+    // The second one is Windows' own entry, made when the program is picked by hand. It keeps the folder the
+    // program was in at the time.
+    for (const std::wstring& entry : {id, std::wstring(L"Applications\\Meshmixtended.exe")}) {
+        HKEY key = nullptr;
+        if (RegOpenKeyExW(HKEY_CURRENT_USER, (classes + entry).c_str(), 0, KEY_READ, &key) == ERROR_SUCCESS) RegCloseKey(key);
+        else if (entry != id) continue;
+        set(classes + entry + L"\\DefaultIcon", nullptr, icon);
+        set(classes + entry + L"\\shell\\open", L"FriendlyAppName", L"Meshmixtended");
+        set(classes + entry + L"\\shell\\open\\command", nullptr, quoted + L" \"%1\"");
+    }
     for (const wchar_t* type : {L".stl", L".obj", L".ply", L".mix"}) set(classes + type + L"\\OpenWithProgids", id.c_str(), L"");
     if (changed) SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
 }
 bool Launch(const std::vector<std::wstring>& files) {
     const std::wstring exe = FindMeshmixer();
     if (exe.empty()) return false;
+    UseMeshmixerIcon(exe);
+    OfferForScans(exe);
+    OfferPin(exe);
     ApplyMeshmixerIni();
     LogVersion(exe);
     std::wstring command = L"\"" + exe + L"\"";
@@ -787,6 +861,7 @@ void ShowMenu() {
     AppendMenuW(menu, MF_STRING, kReload, L"Reload settings");
     AppendMenuW(menu, MF_STRING, kSnapshots, L"Open snapshots folder");
     AppendMenuW(menu, MF_STRING, kLog, L"Open log");
+    AppendMenuW(menu, MF_STRING | (FindPins(FindMeshmixer()).ours.empty() ? MF_UNCHECKED : MF_CHECKED), kPin, L"Pinned icon opens Meshmixtended");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, kQuit, L"Turn the extras off (the window stays open)");
     POINT at;
@@ -803,6 +878,7 @@ void OnMenu(UINT id) {
         case kSnapshots: fs::create_directories(g_snapshotDir, ec); OpenPath(g_snapshotDir); break;
         case kTest: TestConnection(); break;
         case kLog: OpenPath(g_logPath); break;
+        case kPin: SwitchPin(); break;
         case kQuit:
             if (g_busy) Balloon("Still working on the last action. Try again when it finishes.");
             else DestroyWindow(g_window);
@@ -887,6 +963,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
     g_snapshotDir = KnownFolder(FOLDERID_Documents) / L"Meshmixtended";
     std::error_code ec;
     fs::create_directories(g_dataDir, ec);
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);  // for shortcuts
     WSADATA wsa;
     if (ec || WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
         MessageBoxW(nullptr, L"Could not start.", kTitle, MB_ICONERROR);
@@ -901,7 +978,6 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
     g_window = CreateWindowW(kClass, kTitle, 0, 0, 0, 0, 0, nullptr, nullptr, instance, nullptr);
     if (!g_window) return 1;
     AddTrayIcon();
-    OfferForScans();
     UseConfig(LoadConfig());
     // DESTROY (0x8001) and SHOW (0x8002) are adjacent.
     const HWINEVENTHOOK objects = SetWinEventHook(EVENT_OBJECT_DESTROY, EVENT_OBJECT_SHOW, nullptr, OnWinEvent, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
@@ -922,6 +998,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
     if (!AnyMeshmixerRunning()) WritePrivateProfileStringW(L"Options", kPortKey, nullptr, MeshmixerIni().c_str());  // stock starts with the port closed
     for (const Tracked& t : g_tracked) CloseHandle(t.process);
     WSACleanup();
+    CoUninitialize();
     CloseHandle(mutex);
     return result;
 }

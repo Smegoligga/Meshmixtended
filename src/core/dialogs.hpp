@@ -42,7 +42,7 @@ inline Folders* g_folders = nullptr;
 inline bool g_stencilImported = false;
 inline int g_stencilsBefore = 0;
 inline std::filesystem::path g_stencilFile;
-inline constexpr ULONGLONG kStencilWaitMs = 10000;
+inline constexpr ULONGLONG kStencilWaitMs = 60000;
 inline int StencilCount();
 
 using FileDialog = void* (*)(void* result, qt::Object* parent, const void* caption, const void* folder, const void* filter, void* selected, int options);
@@ -109,40 +109,83 @@ inline bool HookFileDialogs(uint8_t* base) {
            PatchImport(base, kWidgets, "?getSaveFileName@QFileDialog@@SA?AVQString@@PEAVQWidget@@AEBV2@11PEAV2@V?$QFlags@W4Option@QFileDialog@@@@@Z", reinterpret_cast<void*>(&SaveFile), reinterpret_cast<void**>(&g_saveFile));
 }
 
-// After an import the new stencil is the first one in the list, right after the + button. A big picture
-// takes a while to get there, so this waits until the list has grown.
-inline int StencilCount() {
-    int most = 0;
+// After an import the new stencil is the first one in the list, right after the + button. Meshmixer leaves
+// it unpicked. The list that was used may close right after the file window, so the stencil is picked
+// before the import returns, and once more a moment later in every list still open.
+using StencilList = qt::Object;
+using ImportStencil = void (*)(void* library, const char* path);
+using PickStencil = void (*)(StencilList* list, const qt::ModelIndex* index);
+inline ImportStencil g_importStencil = nullptr;
+inline PickStencil g_pickStencil = nullptr;
+inline void (*g_stencilLog)(const std::string&) = nullptr;
+inline constexpr ULONGLONG kStencilAgainMs = 400;
+
+inline int StencilRows(const StencilList* list) {
+    const qt::Object* model = qt::g_api->viewModel(list);
+    return model ? qt::RowCount(model) : 0;
+}
+template <class Use> void EachStencilList(Use use) {
     for (qt::Object* window : qt::TopLevel())
         for (qt::Object* view : qt::Children(window, qt::g_api->listViewMeta))
-            if (qt::g_api->inherits(view, "QBrushTextureLibraryListView"))
-                if (const qt::Object* model = qt::g_api->viewModel(view)) most = std::max(most, qt::RowCount(model));
+            if (qt::g_api->inherits(view, "QBrushTextureLibraryListView")) use(view);
+}
+inline int StencilCount() {
+    int most = 0;
+    EachStencilList([&](const StencilList* list) { most = std::max(most, StencilRows(list)); });
     return most;
 }
+inline bool PickNewest(StencilList* list) {
+    if (StencilRows(list) < 2) return false;
+    const qt::ModelIndex newest = qt::Index(qt::g_api->viewModel(list), 1);
+    const int buttons = std::exchange(*qt::g_api->mouseButtons, 0);
+    qt::g_api->viewSetCurrent(list, &newest);
+    *qt::g_api->mouseButtons = 1;  // Meshmixer takes a stencil only while the left button is down, as when it is clicked
+    g_pickStencil(list, &newest);
+    *qt::g_api->mouseButtons = buttons;
+    return true;
+}
+// Meshmixer's own import, from the + button of `list`.
+inline void ImportAndPick(void* library, const char* path, StencilList* list) {
+    const int before = StencilRows(list);
+    g_stencilImported = false;
+    g_importStencil(library, path);
+    if (!g_stencilImported) return;  // cancelled
+    g_stencilsBefore = before;
+    const int after = StencilRows(list);
+    const bool picked = after > before && PickNewest(list);
+    if (picked) g_folders->SawStencil(g_stencilFile);
+    if (g_stencilLog) g_stencilLog("Stencil imported (" + std::to_string(before) + " to " + std::to_string(after) + " in the list)" + (picked ? " and picked." : ", waiting for it."));
+}
+inline bool HookStencilImport(uint8_t* base, void (*log)(const std::string&)) {
+    uint8_t* site = base + 0x286F3A;  // call 0x248350, with the list in rbx
+    g_importStencil = reinterpret_cast<ImportStencil>(base + 0x248350);
+    g_pickStencil = reinterpret_cast<PickStencil>(base + 0x2873C0);
+    g_stencilLog = log;
+    uint8_t* stub = AllocateNear(site, 0x1000);
+    if (!stub) return false;
+    const auto function = &ImportAndPick;
+    const uint8_t code[9] = {0x49, 0x89, 0xD8, 0xFF, 0x25, 0, 0, 0, 0};  // mov r8, rbx; jmp [function]
+    std::memcpy(stub, code, sizeof code);
+    std::memcpy(stub + sizeof code, &function, sizeof function);
+    DWORD old = 0;
+    if (!VirtualProtect(stub, 0x1000, PAGE_EXECUTE_READ, &old)) return false;
+    FlushInstructionCache(GetCurrentProcess(), stub, sizeof code + sizeof function);
+    return WriteCode(site, Assembler(site).jump({0xE8}, base + 0x248350).code(), Assembler(site).jump({0xE8}, stub).code());
+}
+// Called a few times a second. A big picture may take a while to reach the list.
 inline const char* SelectNewStencil(ULONGLONG now) {
     static ULONGLONG since = 0;
     if (!g_stencilImported) { since = 0; return nullptr; }
     if (!since) since = now;
+    if (now - since < kStencilAgainMs) return nullptr;
     const bool arrived = StencilCount() > g_stencilsBefore;
     if (!arrived && now - since < kStencilWaitMs) return nullptr;
     g_stencilImported = false;
     since = 0;
-    if (!arrived) return "No new stencil came from that picture.";  // or it was for the shaders, which ask the same way
+    if (!arrived) return "The stencil list was closed or got no new stencil.";  // or it was for the shaders, which ask the same way
     g_folders->SawStencil(g_stencilFile);
     bool done = false;
-    for (qt::Object* window : qt::TopLevel())
-        for (qt::Object* view : qt::Children(window, qt::g_api->listViewMeta)) {
-            if (!qt::g_api->inherits(view, "QBrushTextureLibraryListView")) continue;
-            const qt::Object* model = qt::g_api->viewModel(view);
-            const int rows = model ? qt::RowCount(model) : 0;
-            if (rows < 2) continue;
-            const qt::ModelIndex newest = qt::Index(model, 1);
-            // Meshmixer takes a stencil only while the left button is down, as when it is clicked.
-            const int buttons = std::exchange(*qt::g_api->mouseButtons, 1);
-            qt::g_api->viewSetCurrent(view, &newest);
-            *qt::g_api->mouseButtons = buttons;
-            done = true;
-        }
+    EachStencilList([&](StencilList* list) { if (StencilRows(list) > g_stencilsBefore) done |= PickNewest(list); });
     return done ? "Picked the imported stencil." : "Could not find the stencil list.";
 }
 

@@ -6,14 +6,16 @@ Not made or endorsed by Autodesk.
 
 ## Use
 
-Download: [Meshmixtended-test6.zip](https://github.com/Smegoligga/Meshmixtended/raw/main/download/Meshmixtended-test6.zip)
+Download: [Meshmixtended-test7.zip](https://github.com/Smegoligga/Meshmixtended/raw/main/download/Meshmixtended-test7.zip)
 
 1. Unzip it and put `Meshmixtended.exe` and `MeshmixtendedCore.dll` in the same folder, anywhere.
 2. Run `Meshmixtended.exe`. Dropping a scan on it opens the scan.
 
 To open scans with it by double click: right-click an STL file > Open with > Choose another app > Meshmixtended, and tick Always. It is in that list once it has been started. If the title bar says Autodesk Meshmixer, the scan opened in the stock version and none of this applies.
 
-Start Meshmixer from its normal shortcut to use the stock version. Both can be open together. The fixes only apply to version 3.5.474.
+If Meshmixer is pinned to the taskbar, the first start asks whether that icon should open Meshmixtended. The tray icon's menu changes it at any time. Change it back there before deleting Meshmixtended.
+
+Start Meshmixer from any other shortcut to use the stock version. Both can be open together. The fixes only apply to version 3.5.474.
 
 ## Fixed
 
@@ -36,6 +38,7 @@ Start Meshmixer from its normal shortcut to use the stock version. Both can be o
 - An imported stencil is selected right away, and the import window remembers its folder.
 - Export opens in the folder the scan came from.
 - Gives memory it no longer needs back to Windows when you switch to another program.
+- Shows Meshmixer's own icon, read from your copy. `Icon=Meshmixtended` in the settings gives it its own.
 - Preferences has a Keybinds tab: search, change, unbind, reset one or reset all.
 
 | Key | Does |

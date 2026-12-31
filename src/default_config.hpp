@@ -8,6 +8,8 @@ MeshmixerPath=
 Maximise=1
 ; Every tool window opens with the settings you last used in it.
 RememberTools=1
+; Meshmixer or Meshmixtended: whose icon the window, the taskbar and scan files show.
+Icon=Meshmixer
 
 [Meshmixer]
 ; Written into Meshmixer's own meshmixer.ini before it starts (first use makes a backup).

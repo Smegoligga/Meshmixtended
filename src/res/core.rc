@@ -1,8 +1,8 @@
 1 RCDATA "icon.png"
 
 1 VERSIONINFO
-FILEVERSION 0,3,3,0
-PRODUCTVERSION 0,3,3,0
+FILEVERSION 0,3,4,0
+PRODUCTVERSION 0,3,4,0
 FILEOS 0x40004L
 FILETYPE 2L
 BEGIN
@@ -12,10 +12,10 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Smegoligga"
             VALUE "FileDescription", "Meshmixtended, the part that runs inside Meshmixer"
-            VALUE "FileVersion", "0.3.3"
+            VALUE "FileVersion", "0.3.4"
             VALUE "OriginalFilename", "MeshmixtendedCore.dll"
             VALUE "ProductName", "Meshmixtended"
-            VALUE "ProductVersion", "0.3.3"
+            VALUE "ProductVersion", "0.3.4"
             VALUE "Comments", "https://github.com/Smegoligga/Meshmixtended"
         END
     END

@@ -91,6 +91,12 @@ LRESULT CALLBACK OnMessage(int code, WPARAM removed, LPARAM lParam) {
     return CallNextHookEx(g_hook, code, removed, lParam);
 }
 
+std::wstring Look() {  // set by the launcher
+    wchar_t look[16] = L"";
+    GetEnvironmentVariableW(L"MESHMIXTENDED_LOOK", look, 16);
+    return look;
+}
+
 struct MainWindow { HWND hwnd; DWORD thread; };
 BOOL CALLBACK FindMain(HWND hwnd, LPARAM out) {
     DWORD pid = 0;
@@ -113,7 +119,7 @@ LRESULT CALLBACK Prepare(int code, WPARAM wParam, LPARAM lParam) {
         if (main) keybinds->AddMenuActions(main);
         keybinds->Load();
         Log("Names changed on screen: " + std::to_string(core::RenameExisting()));
-        core::SetIcon(g_self);
+        if (Look() == L"own") core::SetIcon(g_self);
         g_keybinds = keybinds;
     }
     return CallNextHookEx(nullptr, code, wParam, lParam);
@@ -151,6 +157,7 @@ extern "C" __declspec(dllexport) DWORD WINAPI Start(void*) {
     LocalFree(args);
     core::g_sawMesh = [](const wchar_t* path) { core::g_folders->SawMesh(path); };
     Log(core::HookFileDialogs(base) ? "File windows open in your last folder." : "File windows NOT changed.");
+    Log(core::HookStencilImport(base, Log) ? "Imported stencils are picked." : "Stencil import NOT changed.");
     Log(core::HookNames(base) ? "Shown as Meshmixtended." : "Some of Meshmixer's own name is left.");
     MainWindow window{};
     for (int i = 0; i < 600 && !window.hwnd; ++i) { EnumWindows(FindMain, reinterpret_cast<LPARAM>(&window)); if (!window.hwnd) Sleep(100); }
@@ -161,7 +168,10 @@ extern "C" __declspec(dllexport) DWORD WINAPI Start(void*) {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     wchar_t self[MAX_PATH] = L"";
     GetModuleFileNameW(g_self, self, MAX_PATH);
-    if (!core::SetTaskbarIdentity(window.hwnd, fs::path(self).replace_filename(L"Meshmixtended.exe"))) Log("The taskbar still sees this as Meshmixer.");
+    const fs::path program = fs::path(self).replace_filename(L"Meshmixtended.exe");
+    GetModuleFileNameW(nullptr, self, MAX_PATH);
+    if (Look() == L"stock") Log("Shown under the pinned Meshmixer icon.");  // Windows puts it there when it has no identity of its own
+    else if (!core::SetTaskbarIdentity(window.hwnd, program, Look() == L"own" ? program : fs::path(self))) Log("The taskbar still sees this as Meshmixer.");
     CoUninitialize();
     g_hook = SetWindowsHookExW(WH_GETMESSAGE, OnMessage, g_self, window.thread);
     core::StartTrimming();

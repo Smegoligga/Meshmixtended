@@ -25,7 +25,7 @@ inline void SetIcon(HMODULE self) {
     for (qt::Object* window : qt::TopLevel()) qt::g_api->setWidgetIcon(window, icon);
 }
 
-inline bool SetTaskbarIdentity(HWND window, const std::filesystem::path& program) {
+inline bool SetTaskbarIdentity(HWND window, const std::filesystem::path& program, const std::filesystem::path& icon) {
     constexpr GUID kAppModel = {0x9F4C2855, 0x9F79, 0x4B39, {0xA8, 0xD0, 0xE1, 0xD4, 0x2D, 0xE1, 0xD5, 0xF3}};
     IPropertyStore* store = nullptr;
     if (FAILED(SHGetPropertyStoreForWindow(window, IID_PPV_ARGS(&store)))) return false;
@@ -37,7 +37,7 @@ inline bool SetTaskbarIdentity(HWND window, const std::filesystem::path& program
         ok &= SUCCEEDED(store->SetValue(PROPERTYKEY{kAppModel, id}, value));
     };
     set(2, L"\"" + program.wstring() + L"\"");  // relaunch command
-    set(3, program.wstring() + L",0");          // relaunch icon
+    set(3, icon.wstring() + L",0");          // relaunch icon
     set(4, L"Meshmixtended");                   // relaunch name
     set(5, L"Meshmixtended");                   // identity, last: it makes the others count
     store->Release();
